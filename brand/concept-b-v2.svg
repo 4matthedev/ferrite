@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Ferrite</title>
+  <!-- Ferrite core hex with clean 30-degree flux gap -->
+  <path fill="#000" fill-rule="evenodd" d="M128 16 L224 72 V184 L128 240 L32 184 V72 Z M128 64 L184 96 V160 L128 192 L72 160 V96 Z M148 46 L182 66 L204 54 L170 34 Z"/>
+</svg>

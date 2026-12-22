@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Ferrite</title>
+  <!-- Ascend bars: F as three sheared bars, optically centred -->
+  <path fill="#000" d="M56 208 L80 40 H216 L208 92 H126 L119 136 H192 L184 188 H109 L102 232 H64 Q54 232 56 220 Z"/>
+</svg>

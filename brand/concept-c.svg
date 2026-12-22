@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Ascend bars: F as three sheared bars, rising right -->
+  <path fill="#000" d="M48 200 L72 56 H208 L200 104 H120 L114 140 H184 L176 188 H104 L98 224 Q96 232 88 232 H56 Q46 232 48 222 Z"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Ferrite</title>
+  <!-- Block F tile: F cut out; corner block lifted clear, flying to the top-right -->
+  <path fill="#000" fill-rule="evenodd" d="M52 20 H192 A36 36 0 0 1 228 56 V196 A36 36 0 0 1 192 232 H52 A36 36 0 0 1 16 196 V56 A36 36 0 0 1 52 20 Z M62 62 H182 V110 H108 V134 H170 V182 H108 V202 H62 Z"/>
+  <rect x="208" y="8" width="40" height="40" rx="10" fill="#000"/>
+</svg>

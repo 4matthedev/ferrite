@@ -1,0 +1,31 @@
+{
+  "brand": "Ferrite",
+  "tagline": "Native Minecraft launcher",
+  "brief": "Ferrite is a native, blazing-fast Minecraft launcher and client written in Rust with fully isolated profiles. The brand should feel fast, crafted and gaming-native — dark UI with one violet accent — without the clichés of mod-menu launchers.",
+  "adjectives": ["fast", "native", "crafted", "dark"],
+  "criteria": "Success: distinct from mod-menu launchers, recognisable at 16 px, works in one colour, seeds a UI pattern (the launched voxel).",
+  "industry": "software",
+  "brand_color": "#7C3AED",
+  "greyscale": false,
+  "final": true,
+  "designer": "4matthedev",
+  "concepts": [
+    {
+      "name": "Block F",
+      "symbol": "final-symbol.svg",
+      "lockup": "final-horizontal.svg",
+      "idea": "A Minecraft voxel launches off the chopped corner of the F tile — the moment of launch.",
+      "rationale": [
+        "Block vocabulary reads Minecraft without drawing clip-art blocks",
+        "The 45° chop and floating voxel express launch energy in one detail",
+        "Silhouette survives 16 px; the voxel doubles as a UI accent pattern"
+      ]
+    }
+  ],
+  "recommendation": "Block F — the only mark that speaks both Minecraft and launch speed; its floating voxel seeds loading dots, favicons and UI accents.",
+  "next_steps": [
+    "Ship the icon set (favicon.ico, app icons, webmanifest)",
+    "Use the symbol as the launcher window icon and nav mark",
+    "Keep one-colour and reversed versions for terminals and dark UI"
+  ]
+}

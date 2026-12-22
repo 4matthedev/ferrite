@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Ferrite</title>
+  <!-- Block F tile: F cut out of rounded tile; corner block lifted clear of the tile -->
+  <path fill="#000" fill-rule="evenodd" d="M52 16 H196 A36 36 0 0 1 232 52 V196 A36 36 0 0 1 196 232 H52 A36 36 0 0 1 16 196 V52 A36 36 0 0 1 52 16 Z M62 58 H186 V106 H110 V130 H172 V178 H110 V198 H62 Z"/>
+  <!-- lifted launch block, clear of the tile with a visible gap -->
+  <rect x="212" y="4" width="40" height="40" rx="10" fill="#000"/>
+</svg>

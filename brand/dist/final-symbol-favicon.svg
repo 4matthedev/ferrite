@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>Ferrite logo</title><g transform="translate(-12.14 0.8) scale(1.078)">
+  
+  <!-- Primary mark: violet tile, F knocked out, launched voxel clear of the 45° chop -->
+  <path fill="#7C3AED" fill-rule="evenodd" d="M52 20 H168 L228 80 V196 A36 36 0 0 1 192 232 H52 A36 36 0 0 1 16 196 V56 A36 36 0 0 1 52 20 Z M62 62 H182 V110 H108 V134 H170 V182 H108 V202 H62 Z"/>
+  <rect x="208" y="4" width="36" height="36" rx="10" fill="#7C3AED"/>
+</g></svg>
