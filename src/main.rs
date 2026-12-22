@@ -11,6 +11,7 @@ use ferrite_client::launch;
 use ferrite_client::mojang::{self, VersionManifest};
 use ferrite_client::msauth::{self, DeviceCodeInfo};
 use ferrite_client::profile::{Profile, ProfileStore};
+use ferrite_client::runtime;
 
 const LOG_LIMIT: usize = 2000;
 
@@ -346,11 +347,18 @@ async fn run_launch(
     let mut jars = vec![client_jar];
     collect_jars(&dir.join("runtime").join("libraries"), &mut jars)?;
 
-    let java = profile
-        .jvm
-        .java_path
-        .clone()
-        .unwrap_or_else(|| "java".to_string());
+    // Java: explicit path wins; otherwise auto-manage a Temurin JDK per version.
+    let java = match &profile.jvm.java_path {
+        Some(p) => p.clone(),
+        None => {
+            let major = runtime::java_major_for_version(version_id);
+            set_status(status, format!("Preparing Java {major} runtime…"));
+            runtime::ensure_runtime(&dir, major)
+                .await?
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
     set_status(status, "Launching…");
     let args = launch::build_launch_args(
         &version,
@@ -569,7 +577,7 @@ impl eframe::App for FerriteApp {
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut java)
-                        .hint_text("java (blank = auto-detect from PATH)"),
+                        .hint_text("java (blank = auto-managed per version)"),
                 )
                 .changed()
             {

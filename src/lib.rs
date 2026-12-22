@@ -9,5 +9,6 @@ pub mod launch;
 pub mod mojang;
 pub mod msauth;
 pub mod profile;
+pub mod runtime;
 
 pub use error::{Error, Result};

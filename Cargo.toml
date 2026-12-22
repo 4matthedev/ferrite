@@ -1,6 +1,6 @@
 [package]
 name = "ferrite-client"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.3"
 edition = "2021"
 description = "Ferrite — a blazing-fast, fully isolated Minecraft launcher"
 license = "MIT"
@@ -26,6 +26,9 @@ uuid = { version = "1", features = ["serde"] }
 sha1 = "0.11"
 md-5 = "0.11"
 zip = "9"
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.11"
 
 [profile.release]
 lto = "thin"

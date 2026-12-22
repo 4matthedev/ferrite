@@ -29,6 +29,13 @@ pub enum Error {
         actual: String,
     },
 
+    #[error("download SHA256 mismatch for {name}: expected {expected}, got {actual}")]
+    Sha256Mismatch {
+        name: String,
+        expected: String,
+        actual: String,
+    },
+
     #[error("unsupported Minecraft version '{0}'")]
     UnsupportedVersion(String),
 

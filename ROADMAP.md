@@ -27,11 +27,11 @@ The single source of truth for the version is `Cargo.toml`; every milestone is m
 
 ## v0.3.0-alpha.3 — Offline mode & Java runtime management
 
-- [ ] Offline auth mode: UUID derived as vanilla does (MD5 of `OfflinePlayer:<name>`, UUID v3 formatting)
-- [ ] Username validation `^[A-Za-z0-9_]{1,16}$`
-- [ ] Java runtime auto-management per Minecraft version (Java 8 ≤1.16, Java 17 for 1.17–1.20.4, Java 21 for 1.20.5+)
-- [ ] Adoptium API downloads cached in each profile's `runtime/` dir
-- [ ] Tag `v0.3.0-alpha.3`
+- [x] Offline auth mode: UUID derived as vanilla does (MD5 of `OfflinePlayer:<name>`, UUID v3 formatting)
+- [x] Username validation `^[A-Za-z0-9_]{1,16}$`
+- [x] Java runtime auto-management per Minecraft version (Java 8 ≤1.16, Java 17 for 1.17–1.20.4, Java 21 for 1.20.5+)
+- [x] Adoptium API downloads cached in each profile's `runtime/` dir
+- [x] Tag `v0.3.0-alpha.3`
 
 ## v0.4.0-beta.1 — Mod loaders & mod manager
 
