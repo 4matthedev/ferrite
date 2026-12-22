@@ -45,18 +45,32 @@ The single source of truth for the version is `Cargo.toml`; every milestone is m
 - [x] `cargo clippy` clean, `cargo fmt`, 30 tests passing
 - [x] Tag `v0.4.0-beta.1`
 
-## v0.5.0-beta.2 — Mod loaders & mod manager
+## v0.5.0-beta.2 — Premium Client UI
+
+- [x] Multi-screen layout: Play / Instances / Mods / Settings / Account with left nav sidebar
+- [x] Design system from `ui-ux-pro-max` skill: dark gaming palette (#0F0F23 surface, #1E1C35 cards, #7C3AED primary, #EF4444 destructive), layered surfaces, hairline borders, 10px card radii
+- [x] Solid-primary nav pills with hover/pressed states; keyboard hints footer
+- [x] Instances screen: selectable cards with Play/Rename/Clone/Delete; centered modal dialogs with dimmed backdrop
+- [x] Mods screen: add mod files by path, list/remove, open mods folder (loader support deferred)
+- [x] Settings screen: RAM slider, Java path, extra JVM args, profile folder path
+- [x] Account screen: auth type, session expiry, UUID, sign-out (keeps username for LAN play)
+- [x] Launch progress indicator: 5 phases (manifest, version files, assets, Java, launching)
+- [x] Keyboard navigation: Ctrl+1..5 screens, Ctrl+N new instance, Enter launch, Esc close
+- [x] `cargo clippy` clean, `cargo fmt`, 30 tests passing; zero-flicker verified
+- [x] Tag `v0.5.0-beta.2`
+
+## v0.6.0-beta.3 — Mod loaders & mod manager
 
 - [ ] Fabric loader support via `meta.fabricmc.net`
 - [ ] NeoForge loader support via `maven.neoforged.net`
 - [ ] Mod manager: install from `.zip`, list, enable/disable
-- [ ] Tag `v0.5.0-beta.2`
+- [ ] Tag `v0.6.0-beta.3`
 
-## v0.6.0-beta.3 — Polish & crash reporting
+## v0.7.0-beta.4 — Polish & crash reporting
 
 - [ ] Crash report parsing and display
-- [ ] UI refinement pass (spacing, hover states, icons)
-- [ ] Tag `v0.6.0-beta.3`
+- [ ] Per-version artwork and remaining UI refinement
+- [ ] Tag `v0.7.0-beta.4`
 
 ## v1.0.0-release — Hardened release
 

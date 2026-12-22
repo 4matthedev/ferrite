@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::widget::{
-    button, center, column, container, image, mouse_area, opaque, pick_list, row, scrollable,
+    button, column, container, image, mouse_area, opaque, pick_list, progress_bar, row, scrollable,
     slider, stack, text, text_input,
 };
 use iced::{Alignment, ContentFit, Length, Size, Subscription, Task, Theme};
@@ -34,14 +34,15 @@ fn main() -> iced::Result {
         .run()
 }
 
-/// MISTY-style palette: deep indigo surface, violet accent.
+/// Dark gaming palette (ui-ux-pro-max): #0F0F23 surface, #7C3AED primary,
+/// #E2E8F0 foreground, #EF4444 destructive.
 fn ferrite_theme() -> Theme {
     let mut palette = Theme::Dark.palette();
-    palette.background = iced::Color::from_rgb(0.075, 0.065, 0.11);
-    palette.text = iced::Color::from_rgb(0.92, 0.91, 0.96);
-    palette.primary = iced::Color::from_rgb(0.545, 0.361, 0.965);
-    palette.success = iced::Color::from_rgb(0.35, 0.78, 0.5);
-    palette.danger = iced::Color::from_rgb(0.9, 0.3, 0.3);
+    palette.background = iced::Color::from_rgb(0.059, 0.059, 0.137);
+    palette.text = iced::Color::from_rgb(0.886, 0.910, 0.941);
+    palette.primary = iced::Color::from_rgb(0.486, 0.227, 0.929);
+    palette.success = iced::Color::from_rgb(0.133, 0.773, 0.369);
+    palette.danger = iced::Color::from_rgb(0.937, 0.271, 0.271);
     Theme::custom("Ferrite", palette)
 }
 
@@ -60,6 +61,10 @@ struct Ferrite {
     ms_name: String,
     /// Hero art handle, created once (a fresh Handle per frame re-uploads the texture -> flicker).
     hero_art: image::Handle,
+    screen: Screen,
+    mods: Vec<ModFile>,
+    mod_path: String,
+    progress: Arc<Mutex<Progress>>,
 }
 
 enum Dialog {
@@ -78,6 +83,32 @@ enum Dialog {
         name: String,
     },
 }
+
+/// Main navigation screens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Play,
+    Instances,
+    Mods,
+    Settings,
+    Account,
+}
+
+/// A mod file in the selected profile's mods dir.
+#[derive(Debug, Clone)]
+struct ModFile {
+    name: String,
+    size: u64,
+}
+
+/// Launch progress, shared with the launch task. Phases are fixed steps.
+#[derive(Debug, Clone, Default)]
+struct Progress {
+    phase: usize,
+    detail: String,
+}
+
+const PHASES: usize = 5;
 
 /// Pending Microsoft device-code sign-in shown while the user completes it.
 struct SignIn {
@@ -123,6 +154,14 @@ enum Message {
     SignInStarted(std::result::Result<(DeviceCodeInfo, String), String>),
     SignInCancel,
     SignInDone(SignInResult),
+    Nav(Screen),
+    PlayInstance(usize),
+    ModPath(String),
+    ModsAdd,
+    ModsRemove(String),
+    ModsOpenFolder,
+    SignOut,
+    Key(iced::keyboard::Event),
 }
 
 impl Ferrite {
@@ -153,6 +192,13 @@ impl Ferrite {
             sign_in: None,
             ms_name: String::new(),
             hero_art: image::Handle::from_bytes(HERO_ART),
+            screen: Screen::Play,
+            mods: Vec::new(),
+            mod_path: String::new(),
+            progress: Arc::new(Mutex::new(Progress {
+                phase: 0,
+                detail: String::new(),
+            })),
         };
         (app, Task::perform(fetch_manifest(), Message::Manifest))
     }
@@ -175,7 +221,63 @@ impl Ferrite {
     }
 
     fn subscription() -> Subscription<Message> {
-        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick)
+        Subscription::batch([
+            iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
+            iced::keyboard::listen().map(Message::Key),
+        ])
+    }
+
+    /// Scan the selected profile's mods dir into state.
+    fn scan_mods(&mut self) {
+        let mut out = Vec::new();
+        if let Some(p) = self.selected_profile() {
+            let dir = self.store.dir(&p.name).join("mods");
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let path = e.path();
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if !ext.eq_ignore_ascii_case("zip") && !ext.eq_ignore_ascii_case("jar") {
+                        continue;
+                    }
+                    let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    out.push(ModFile { name, size });
+                }
+            }
+            out.sort_by_key(|a| a.name.to_lowercase());
+        }
+        self.mods = out;
+    }
+
+    /// Build the launch task (shared by the Launch message and the Enter key).
+    fn launch_task(&mut self) -> Task<Message> {
+        if self.busy {
+            return Task::none();
+        }
+        let Some(profile) = self.selected_profile().cloned() else {
+            return Task::none();
+        };
+        let version_id = self.version_choice.trim().to_string();
+        if version_id.is_empty() {
+            self.set_status("Pick a Minecraft version first");
+            return Task::none();
+        }
+        self.busy = true;
+        let store = self.store.clone();
+        let status = self.status.clone();
+        let logs = self.logs.clone();
+        let progress = self.progress.clone();
+        Task::perform(
+            async move {
+                run_launch(&store, profile, &version_id, &status, &logs, &progress)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            Message::LaunchDone,
+        )
     }
 }
 impl Ferrite {
@@ -393,31 +495,7 @@ impl Ferrite {
                 Task::none()
             }
 
-            Message::Launch => {
-                if self.busy {
-                    return Task::none();
-                }
-                let Some(profile) = self.selected_profile().cloned() else {
-                    return Task::none();
-                };
-                let version_id = self.version_choice.trim().to_string();
-                if version_id.is_empty() {
-                    self.set_status("Pick a Minecraft version first");
-                    return Task::none();
-                }
-                self.busy = true;
-                let store = self.store.clone();
-                let status = self.status.clone();
-                let logs = self.logs.clone();
-                Task::perform(
-                    async move {
-                        run_launch(&store, profile, &version_id, &status, &logs)
-                            .await
-                            .map_err(|e| e.to_string())
-                    },
-                    Message::LaunchDone,
-                )
-            }
+            Message::Launch => self.launch_task(),
             Message::LaunchDone(res) => {
                 self.busy = false;
                 if let Err(e) = res {
@@ -525,7 +603,151 @@ impl Ferrite {
                 }
                 Task::none()
             }
+
+            Message::Nav(screen) => {
+                self.screen = screen;
+                if screen == Screen::Mods {
+                    self.scan_mods();
+                }
+                Task::none()
+            }
+
+            Message::PlayInstance(i) => {
+                self.selected = Some(i);
+                if let Some(p) = self.profiles.get(i) {
+                    self.version_choice = p.minecraft_version.clone();
+                }
+                self.screen = Screen::Play;
+                Task::none()
+            }
+
+            Message::ModPath(v) => {
+                self.mod_path = v;
+                Task::none()
+            }
+
+            Message::ModsAdd => {
+                let path = self.mod_path.trim().to_string();
+                if path.is_empty() {
+                    self.set_status("Give the path to a mod file first");
+                    return Task::none();
+                }
+                let Some(p) = self.selected_profile() else {
+                    self.set_status("Select an instance first");
+                    return Task::none();
+                };
+                let src = PathBuf::from(&path);
+                if !src.is_file() {
+                    self.set_status(format!("Not a file: {path}"));
+                    return Task::none();
+                }
+                let name = p.name.clone();
+                let mods_dir = self.store.dir(&name).join("mods");
+                let file_name = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match std::fs::create_dir_all(&mods_dir)
+                    .and_then(|_| std::fs::copy(&src, mods_dir.join(&file_name)).map(|_| ()))
+                {
+                    Ok(()) => {
+                        self.mod_path.clear();
+                        self.scan_mods();
+                        self.set_status("Mod added");
+                    }
+                    Err(e) => self.set_status(format!("Error copying mod: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::ModsRemove(file) => {
+                let Some(p) = self.selected_profile() else {
+                    return Task::none();
+                };
+                let path = self.store.dir(&p.name).join("mods").join(&file);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        self.scan_mods();
+                        self.set_status(format!("Removed {file}"));
+                    }
+                    Err(e) => self.set_status(format!("Error removing mod: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::ModsOpenFolder => {
+                if let Some(p) = self.selected_profile() {
+                    let dir = self.store.dir(&p.name).join("mods");
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_uri(&dir.display().to_string());
+                }
+                Task::none()
+            }
+
+            Message::SignOut => {
+                // Drop Microsoft credentials; keep the username as an offline identity
+                // (LAN / online-mode=false servers only).
+                let Some(p) = self.selected_profile().cloned() else {
+                    return Task::none();
+                };
+                if !matches!(p.auth, Auth::Microsoft { .. }) {
+                    return Task::none();
+                }
+                match Auth::offline(p.auth.username()) {
+                    Ok(auth) => {
+                        let mut updated = p;
+                        updated.auth = auth;
+                        match self.store.save(&updated) {
+                            Ok(()) => {
+                                self.refresh_profiles();
+                                self.set_status("Signed out — offline mode");
+                            }
+                            Err(e) => self.set_status(format!("Error: {e}")),
+                        }
+                    }
+                    Err(e) => self.set_status(format!("Error: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::Key(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                use iced::keyboard::{key::Named, Key, Modifiers};
+                if modifiers.contains(Modifiers::CTRL) {
+                    match &key {
+                        Key::Character(c) if c.eq_ignore_ascii_case("n") => {
+                            return self.update(Message::OpenCreate);
+                        }
+                        Key::Character(c) => match c.as_str() {
+                            "1" => self.screen = Screen::Play,
+                            "2" => self.screen = Screen::Instances,
+                            "3" => self.screen = Screen::Mods,
+                            "4" => self.screen = Screen::Settings,
+                            "5" => self.screen = Screen::Account,
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                    return Task::none();
+                }
+                match key {
+                    Key::Named(Named::Enter) => return self.launch_task(),
+                    Key::Named(Named::Escape) => {
+                        self.dialog = None;
+                        return Task::none();
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::Key(_) => Task::none(),
         }
+    }
+}
+
+fn set_progress(slot: &Arc<Mutex<Progress>>, phase: usize, detail: impl Into<String>) {
+    if let Ok(mut p) = slot.lock() {
+        p.phase = phase;
+        p.detail = detail.into();
     }
 }
 
@@ -589,6 +811,7 @@ async fn run_launch(
     version_id: &str,
     status: &Arc<Mutex<String>>,
     logs: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<Mutex<Progress>>,
 ) -> FerriteResult<()> {
     // Renew an expired Microsoft token before launching, and persist the result.
     let renew = profile
@@ -616,6 +839,7 @@ async fn run_launch(
     }
 
     set_status(status, "Fetching manifest…");
+    set_progress(progress, 1, "Fetching version manifest…");
     let client = mojang::http_client()?;
     let manifest = mojang::fetch_manifest(&client).await?;
     let entry = manifest
@@ -629,9 +853,11 @@ async fn run_launch(
 
     let dir = store.dir(&profile.name);
     set_status(status, "Downloading version files…");
+    set_progress(progress, 2, "Downloading version files…");
     let client_jar = mojang::install_version(&client, &dir, &version).await?;
 
     set_status(status, "Downloading assets…");
+    set_progress(progress, 3, "Downloading assets…");
     let n = mojang::install_assets(&client, &dir, &version).await?;
     push_log(logs, format!("[ferrite] installed {n} asset objects"));
 
@@ -645,6 +871,7 @@ async fn run_launch(
         None => {
             let major = runtime::java_major_for_version(version_id);
             set_status(status, format!("Preparing Java {major} runtime…"));
+            set_progress(progress, 4, format!("Preparing Java {major} runtime…"));
             runtime::ensure_runtime(&dir, major)
                 .await?
                 .to_string_lossy()
@@ -652,6 +879,7 @@ async fn run_launch(
         }
     };
     set_status(status, "Launching…");
+    set_progress(progress, 5, "Launching…");
     let args = launch::build_launch_args(
         &version,
         &dir,
@@ -743,16 +971,151 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> FerriteResult<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Design system: charcoal layers, hairline borders, one violet accent.
+// ---------------------------------------------------------------------------
+
+fn raised() -> iced::Color {
+    iced::Color::from_rgb(0.118, 0.110, 0.208)
+}
+fn hairline() -> iced::Color {
+    iced::Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+}
+fn accent() -> iced::Color {
+    iced::Color::from_rgb(0.486, 0.227, 0.929)
+}
+fn accent_hover() -> iced::Color {
+    iced::Color::from_rgb(0.545, 0.361, 0.965)
+}
+fn accent_pressed() -> iced::Color {
+    iced::Color::from_rgb(0.427, 0.157, 0.851)
+}
+fn primary_text() -> iced::Color {
+    iced::Color::from_rgb(0.886, 0.910, 0.941)
+}
+fn secondary_text() -> iced::Color {
+    iced::Color::from_rgb(0.580, 0.639, 0.722)
+}
+fn danger() -> iced::Color {
+    iced::Color::from_rgb(0.937, 0.271, 0.271)
+}
+fn muted() -> iced::Color {
+    iced::Color::from_rgb(0.153, 0.153, 0.231)
+}
+
+fn primary_button(label: String, msg: Option<Message>) -> iced::Element<'static, Message> {
+    let mut b = button(text(label).size(14))
+        .padding([9, 22])
+        .style(|_theme: &Theme, status| button::Style {
+            background: Some(iced::Background::Color(match status {
+                button::Status::Hovered => accent_hover(),
+                button::Status::Pressed => accent_pressed(),
+                button::Status::Disabled => iced::Color::from_rgb(0.3, 0.28, 0.4),
+                button::Status::Active => accent(),
+            })),
+            text_color: if matches!(status, button::Status::Disabled) {
+                secondary_text()
+            } else {
+                iced::Color::WHITE
+            },
+            border: iced::Border {
+                radius: 6.0.into(),
+                width: 0.0_f32,
+                color: iced::Color::TRANSPARENT,
+            },
+            ..Default::default()
+        });
+    if let Some(m) = msg {
+        b = b.on_press(m);
+    }
+    b.into()
+}
+
+fn ghost_button(label: String, msg: Message) -> iced::Element<'static, Message> {
+    button(text(label).size(13))
+        .on_press(msg)
+        .padding([7, 14])
+        .style(|_theme: &Theme, status| button::Style {
+            background: Some(iced::Background::Color(match status {
+                button::Status::Hovered => muted(),
+                button::Status::Pressed => iced::Color::from_rgb(0.12, 0.12, 0.19),
+                _ => iced::Color::TRANSPARENT,
+            })),
+            text_color: primary_text(),
+            border: iced::Border {
+                radius: 6.0.into(),
+                width: 1.0_f32,
+                color: hairline(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn danger_button(label: String, msg: Message) -> iced::Element<'static, Message> {
+    button(text(label).size(13))
+        .on_press(msg)
+        .padding([7, 14])
+        .style(|_theme: &Theme, status| button::Style {
+            background: Some(iced::Background::Color(match status {
+                button::Status::Hovered => iced::Color::from_rgba(0.9, 0.32, 0.32, 0.16),
+                button::Status::Pressed => iced::Color::from_rgba(0.9, 0.32, 0.32, 0.24),
+                _ => iced::Color::TRANSPARENT,
+            })),
+            text_color: danger(),
+            border: iced::Border {
+                radius: 6.0.into(),
+                width: 1.0_f32,
+                color: iced::Color::from_rgba(0.9, 0.32, 0.32, 0.35),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Layered card: raised surface + hairline border + rounded corners.
+fn card<'a>(
+    content: iced::widget::Column<'a, Message>,
+    highlight: bool,
+) -> iced::widget::Container<'a, Message> {
+    container(content)
+        .padding(16)
+        .width(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(raised())),
+            border: iced::Border {
+                radius: 10.0.into(),
+                width: 1.0_f32,
+                color: if highlight {
+                    iced::Color::from_rgba(0.486, 0.227, 0.929, 0.6)
+                } else {
+                    hairline()
+                },
+            },
+            ..Default::default()
+        })
+}
+
+fn screen_title(label: String) -> iced::Element<'static, Message> {
+    text(label).size(24).into()
+}
+
+fn empty_state(label: String) -> iced::Element<'static, Message> {
+    text(label).size(13).into()
+}
+
 impl Ferrite {
     fn view(&self) -> iced::Element<'_, Message> {
-        let sidebar = container(scrollable(self.sidebar()).height(Length::Fill))
-            .width(260)
-            .padding(12);
-        let main = container(self.main_panel()).width(Length::Fill).padding(16);
-        let body = row![sidebar, vertical_rule(), main].spacing(0);
+        let nav = container(self.nav_panel()).width(220).height(Length::Fill);
+        let main = container(self.screen_view())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(20);
+        let body = row![nav, vertical_rule(), main].spacing(0);
 
-        let mut layers: Vec<iced::Element<'_, Message>> =
-            vec![opaque(container(body).width(Length::Fill).height(Length::Fill))];
+        let mut layers: Vec<iced::Element<'_, Message>> = vec![opaque(
+            container(body).width(Length::Fill).height(Length::Fill),
+        )];
         if let Some(si) = &self.sign_in {
             layers.push(self.sign_in_modal(si));
         } else if let Some(dialog) = &self.dialog {
@@ -761,67 +1124,102 @@ impl Ferrite {
         stack(layers).into()
     }
 
-    fn sidebar(&self) -> iced::Element<'_, Message> {
-        let mut col = column![
-            text("Ferrite").size(24),
-            text("profiles").size(12),
+    fn nav_button(
+        &self,
+        label: String,
+        glyph: String,
+        screen: Screen,
+    ) -> iced::Element<'static, Message> {
+        let active = self.screen == screen;
+        button(row![text(glyph.to_string()).size(14), text(label).size(14)].spacing(10))
+            .width(Length::Fill)
+            .padding([9, 12])
+            .on_press(Message::Nav(screen))
+            .style(move |_theme: &Theme, status| button::Style {
+                background: Some(iced::Background::Color(match status {
+                    button::Status::Hovered => iced::Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+                    button::Status::Pressed => iced::Color::from_rgba(1.0, 1.0, 1.0, 0.11),
+                    _ => {
+                        if active {
+                            accent()
+                        } else {
+                            iced::Color::TRANSPARENT
+                        }
+                    }
+                })),
+                text_color: if active {
+                    iced::Color::WHITE
+                } else {
+                    secondary_text()
+                },
+                border: iced::Border {
+                    radius: 6.0.into(),
+                    width: 0.0_f32,
+                    color: iced::Color::TRANSPARENT,
+                },
+                ..Default::default()
+            })
+            .into()
+    }
+
+    fn nav_panel(&self) -> iced::Element<'_, Message> {
+        let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        let col = column![
+            text("FERRITE").size(17),
+            text("minecraft client").size(11),
             rule_horizontal(),
+            self.nav_button("Play".to_string(), "\u{25B6}".to_string(), Screen::Play),
+            self.nav_button(
+                "Instances".to_string(),
+                "\u{25A3}".to_string(),
+                Screen::Instances
+            ),
+            self.nav_button("Mods".to_string(), "\u{2726}".to_string(), Screen::Mods),
+            self.nav_button(
+                "Settings".to_string(),
+                "\u{2699}".to_string(),
+                Screen::Settings
+            ),
+            self.nav_button(
+                "Account".to_string(),
+                "\u{25C9}".to_string(),
+                Screen::Account
+            ),
+            iced::widget::space::vertical(),
+            rule_horizontal(),
+            text(status).size(11),
+            text("Ctrl+1\u{2013}5 screens  \u{00B7}  Ctrl+N new").size(10),
         ]
-        .spacing(8);
-
-        if self.profiles.is_empty() {
-            col = col.push(text("No profiles yet").size(13));
-        } else {
-            let mut list = column![].spacing(4);
-            for (i, p) in self.profiles.iter().enumerate() {
-                let btn = button(text(format!("{}  ·  {}", p.name, p.minecraft_version)).size(14))
-                    .on_press(Message::Select(i))
-                    .padding([8, 12])
-                    .width(Length::Fill);
-                list = list.push(btn);
-            }
-            col = col.push(list);
-        }
-
-        let mut row1 = row![].spacing(6);
-        row1 = row1.push(button(text("+ New").size(13)).on_press(Message::OpenCreate));
-        if self.selected.is_some() {
-            row1 = row1.push(button(text("Rename").size(13)).on_press(Message::Rename));
-            col = col.push(rule_horizontal()).push(row1).push(
-                row![
-                    button(text("Clone").size(13)).on_press(Message::Clone),
-                    button(text("Delete").size(13)).on_press(Message::OpenDelete),
-                ]
-                .spacing(6),
-            );
-        } else {
-            col = col.push(rule_horizontal()).push(row1);
-        }
+        .spacing(6)
+        .padding([16, 12]);
         col.into()
     }
 
-    fn main_panel(&self) -> iced::Element<'_, Message> {
-        let mut col = column![].spacing(12).width(Length::Fill);
+    fn screen_view(&self) -> iced::Element<'_, Message> {
+        match self.screen {
+            Screen::Play => self.play_screen(),
+            Screen::Instances => self.instances_screen(),
+            Screen::Mods => self.mods_screen(),
+            Screen::Settings => self.settings_screen(),
+            Screen::Account => self.account_screen(),
+        }
+    }
 
-        // Hero: Minecraft key art with overlay title + version picker + PLAY.
+    fn play_screen(&self) -> iced::Element<'_, Message> {
+        let mut col = column![].spacing(16).width(Length::Fill);
+
+        // Hero: official key art with version picker + PLAY.
         let version_picker = pick_list(
             self.version_options.clone(),
             Some(self.version_choice.clone()),
             Message::VersionChosen,
         );
         let play = if self.busy {
-            button(text("Launching…").size(16))
-                .padding([10, 32])
-                .style(button::primary)
+            primary_button("Launching\u{2026}".to_string(), None)
         } else if self.selected.is_some() {
-            button(text("PLAY").size(16))
-                .on_press(Message::Launch)
-                .padding([10, 32])
-                .style(button::primary)
+            primary_button("PLAY".to_string(), Some(Message::Launch))
         } else {
-            button(text("PLAY").size(16))
-                .padding([10, 32])
-                .style(button::primary)
+            primary_button("PLAY".to_string(), None)
         };
         let hero_overlay = container(
             column![
@@ -847,136 +1245,386 @@ impl Ferrite {
         .width(Length::Fill);
         col = col.push(container(hero).width(Length::Fill).height(300));
 
-        if let Some(p) = self.selected_profile() {
-            col = col.push(self.settings_section(p));
+        // Progress: segmented bar with phase detail while launching.
+        let progress = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
+        if self.busy || progress.phase > 0 {
+            let detail = if progress.detail.is_empty() {
+                "Ready".to_string()
+            } else {
+                progress.detail.clone()
+            };
+            let bar = column![
+                row![
+                    text(detail).size(13),
+                    iced::widget::space::horizontal().width(Length::Fill),
+                    text(format!("{}/{}", progress.phase.min(PHASES), PHASES)).size(12),
+                ]
+                .spacing(8),
+                container(progress_bar(0.0..=PHASES as f32, progress.phase as f32))
+                    .width(Length::Fill),
+            ]
+            .spacing(8);
+            col = col.push(card(bar, false));
         }
 
-        let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
-        col = col.push(text(status).size(13)).push(rule_horizontal());
-
+        // Log console.
         let logs: Vec<String> = self.logs.lock().map(|l| l.clone()).unwrap_or_default();
         let mut log_col = column![].spacing(2);
         for line in &logs {
             log_col = log_col.push(text(line.clone()).size(12));
         }
-        col = col.push(scrollable(log_col).height(Length::Fill));
+        col = col.push(card(
+            column![scrollable(log_col).height(Length::Fill)],
+            false,
+        ));
 
         col.into()
     }
+}
 
-    fn settings_section(&self, p: &Profile) -> iced::Element<'_, Message> {
-        let ram_label = format!("RAM: {} MB", p.jvm.memory_mb);
-        let ram = slider(512u32..=16_384, p.jvm.memory_mb, Message::Ram)
-            .step(512u32)
-            .width(Length::Fill);
-        let java = text_input(
-            "java (blank = auto-managed per version)",
-            p.jvm.java_path.as_deref().unwrap_or(""),
-        )
-        .on_input(Message::JavaPath);
-        let extra = text_input(
-            "extra JVM args (space separated)",
-            &p.jvm.extra_args.join(" "),
-        )
-        .on_input(Message::ExtraArgs);
-
-        column![
-            text("Settings").size(16),
-            row![text(ram_label).size(13), ram].spacing(8),
-            java,
-            extra,
+impl Ferrite {
+    fn instances_screen(&self) -> iced::Element<'_, Message> {
+        let header = row![
+            screen_title("Instances".to_string()),
+            iced::widget::space::horizontal().width(Length::Fill),
+            primary_button("+ New Instance".to_string(), Some(Message::OpenCreate)),
         ]
-        .spacing(8)
-        .into()
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut col = column![header].spacing(16).width(Length::Fill);
+
+        if self.profiles.is_empty() {
+            col = col.push(card(
+                column![empty_state(
+                    "No instances yet — create one to start playing".to_string()
+                )],
+                false,
+            ));
+        } else {
+            let mut cards = column![].spacing(10).width(Length::Fill);
+            for (i, p) in self.profiles.iter().enumerate() {
+                let selected = self.selected == Some(i);
+                let auth_label = match &p.auth {
+                    Auth::Microsoft { .. } => "Microsoft",
+                    Auth::Offline { .. } => "Offline (LAN)",
+                };
+                let java = p
+                    .jvm
+                    .java_path
+                    .as_deref()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "auto Java".to_string());
+                let meta = format!(
+                    "{}  ·  {} MB  ·  {}",
+                    p.minecraft_version, p.jvm.memory_mb, java
+                );
+                let actions = row![
+                    primary_button("Play".to_string(), Some(Message::PlayInstance(i))),
+                    ghost_button("Rename".to_string(), Message::Rename),
+                    ghost_button("Clone".to_string(), Message::Clone),
+                    danger_button("Delete".to_string(), Message::OpenDelete),
+                ]
+                .spacing(8);
+                cards = cards.push(card(
+                    column![
+                        row![
+                            ghost_button(p.name.clone(), Message::Select(i)),
+                            iced::widget::space::horizontal().width(Length::Fill),
+                            text(auth_label).size(11),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        text(meta).size(12),
+                        actions,
+                    ]
+                    .spacing(10),
+                    selected,
+                ));
+            }
+            col = col.push(cards);
+        }
+        col.into()
+    }
+
+    fn mods_screen(&self) -> iced::Element<'_, Message> {
+        let mut col = column![].spacing(16).width(Length::Fill);
+        col = col.push(
+            row![
+                screen_title("Mods".to_string()),
+                iced::widget::space::horizontal().width(Length::Fill)
+            ]
+            .align_y(Alignment::Center),
+        );
+
+        match self.selected_profile() {
+            None => {
+                col = col.push(card(
+                    column![empty_state("Select an instance first".to_string())],
+                    false,
+                ))
+            }
+            Some(_p) => {
+                let add_row = row![
+                    text_input("path to a .zip or .jar mod file", &self.mod_path)
+                        .on_input(Message::ModPath)
+                        .width(Length::Fill),
+                    primary_button("Add".to_string(), Some(Message::ModsAdd)),
+                    ghost_button("Open folder".to_string(), Message::ModsOpenFolder),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                col = col.push(card(column![add_row].spacing(0), false));
+
+                if self.mods.is_empty() {
+                    col = col.push(card(
+                        column![empty_state(
+                            "No mods installed — loader support comes in a later release"
+                                .to_string()
+                        )],
+                        false,
+                    ));
+                } else {
+                    let mut list = column![].spacing(6).width(Length::Fill);
+                    for m in &self.mods {
+                        let kb = m.size / 1024;
+                        list = list.push(
+                            row![
+                                text(m.name.clone()).size(13),
+                                iced::widget::space::horizontal().width(Length::Fill),
+                                text(format!("{} KB", kb)).size(12),
+                                danger_button(
+                                    "Remove".to_string(),
+                                    Message::ModsRemove(m.name.clone())
+                                ),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+                    col = col.push(card(column![list].spacing(6), false));
+                }
+            }
+        }
+        col.into()
+    }
+}
+
+impl Ferrite {
+    fn settings_screen(&self) -> iced::Element<'_, Message> {
+        let mut col = column![].spacing(16).width(Length::Fill);
+        col = col.push(screen_title("Settings".to_string()));
+
+        match self.selected_profile() {
+            None => {
+                col = col.push(card(
+                    column![empty_state("Select an instance first".to_string())],
+                    false,
+                ))
+            }
+            Some(p) => {
+                let ram_label = format!("RAM  ·  {} MB", p.jvm.memory_mb);
+                let ram = slider(512u32..=16_384, p.jvm.memory_mb, Message::Ram)
+                    .step(512u32)
+                    .width(Length::Fill);
+                let java = text_input(
+                    "java (blank = auto-managed per version)",
+                    p.jvm.java_path.as_deref().unwrap_or(""),
+                )
+                .on_input(Message::JavaPath);
+                let extra = text_input(
+                    "extra JVM args (space separated)",
+                    &p.jvm.extra_args.join(" "),
+                )
+                .on_input(Message::ExtraArgs);
+                let dir = self.store.dir(&p.name).display().to_string();
+                col = col.push(card(
+                    column![
+                        row![text(ram_label).size(13), ram]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                        java,
+                        extra,
+                        text(format!("Profile folder: {dir}")).size(11),
+                    ]
+                    .spacing(12),
+                    false,
+                ));
+            }
+        }
+        col.into()
+    }
+
+    fn account_screen(&self) -> iced::Element<'_, Message> {
+        let mut col = column![].spacing(16).width(Length::Fill);
+        col = col.push(screen_title("Account".to_string()));
+
+        match self.selected_profile() {
+            None => {
+                col = col.push(card(
+                    column![empty_state("Select an instance first".to_string())],
+                    false,
+                ))
+            }
+            Some(p) => {
+                let mut rows = column![].spacing(10);
+                rows = rows.push(text(p.auth.username()).size(20));
+                match &p.auth {
+                    Auth::Microsoft { expires_at, .. } => {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let expiry = match expires_at {
+                            Some(ts) if ts > &now => {
+                                let hours = (ts - now) / 3600;
+                                format!("Microsoft account  ·  session valid ~{hours}h")
+                            }
+                            Some(_) => {
+                                "Microsoft account  ·  session expired (refreshes on launch)"
+                                    .to_string()
+                            }
+                            None => "Microsoft account".to_string(),
+                        };
+                        rows = rows.push(text(expiry).size(13));
+                        rows = rows.push(
+                            row![danger_button("Sign out".to_string(), Message::SignOut),]
+                                .spacing(8),
+                        );
+                        rows = rows.push(
+                            text("Signing out keeps your username for LAN play (online-mode=false servers only).")
+                                .size(11),
+                        );
+                    }
+                    Auth::Offline { .. } => {
+                        rows = rows.push(text("Offline account  ·  LAN play only").size(13));
+                        rows = rows.push(
+                            text("Offline mode exists solely for LAN play and servers with online-mode=false. No session stealing, no token generation.")
+                                .size(11),
+                        );
+                    }
+                }
+                rows = rows.push(text(format!("UUID: {}", p.auth.uuid())).size(11));
+                col = col.push(card(rows, false));
+            }
+        }
+        col.into()
     }
 
     fn sign_in_modal(&self, si: &SignIn) -> iced::Element<'_, Message> {
         let card = column![
             text("Sign in with Microsoft").size(18),
-            text(format!("Go to {}", si.info.verification_uri)).size(13),
-            text(format!("and enter code: {}", si.info.user_code)).size(20),
+            text(si.info.verification_uri.clone()).size(13),
+            text(format!("and enter code: {}", si.info.user_code)).size(22),
             row![
-                button(text("Open browser")).on_press(Message::OpenBrowser),
-                button(text("Cancel")).on_press(Message::SignInCancel),
+                primary_button("Open browser".to_string(), Some(Message::OpenBrowser)),
+                ghost_button("Cancel".to_string(), Message::SignInCancel),
             ]
             .spacing(8),
         ]
-        .spacing(12)
-        .padding(24);
-
+        .spacing(14)
+        .padding(24)
+        .max_width(440);
         modal_backdrop(card)
     }
 
     fn dialog_modal(&self, dialog: &Dialog) -> iced::Element<'_, Message> {
         let card = match dialog {
-            Dialog::Create { name, username, microsoft } => column![
-                text("New profile").size(18),
-                text_input("profile name", name).on_input(Message::DialogName),
+            Dialog::Create {
+                name,
+                username,
+                microsoft,
+            } => column![
+                text("New Instance").size(18),
+                text_input("instance name", name).on_input(Message::DialogName),
                 text_input("username", username).on_input(Message::DialogUsername),
                 row![
-                    button(text(if *microsoft { "○" } else { "●" }).size(16))
-                        .on_press(Message::DialogOffline),
-                    button(text(if *microsoft { "●" } else { "○" }).size(16))
-                        .on_press(Message::DialogMicrosoft(true)),
+                    ghost_button(
+                        if *microsoft { "\u{25CB} Offline".to_string() } else { "\u{25CF} Offline".to_string() },
+                        Message::DialogOffline,
+                    ),
+                    ghost_button(
+                        if *microsoft { "\u{25CF} Microsoft".to_string() } else { "\u{25CB} Microsoft".to_string() },
+                        Message::DialogMicrosoft(true),
+                    ),
                 ]
-                .spacing(4),
+                .spacing(8),
                 row![
-                    text("Offline").size(13),
-                    text("Microsoft").size(13),
-                ]
-                .spacing(30),
-                row![
-                    button(text("Create")).on_press(Message::CreateProfile),
-                    button(text("Cancel")).on_press(Message::CloseDialog),
+                    primary_button("Create".to_string(), Some(Message::CreateProfile)),
+                    ghost_button("Cancel".to_string(), Message::CloseDialog),
                 ]
                 .spacing(8),
             ]
-            .spacing(10)
-            .padding(24),
+            .spacing(12)
+            .padding(24)
+            .max_width(440),
             Dialog::Rename { value } => column![
-                text("Rename profile").size(18),
+                text("Rename Instance").size(18),
                 text_input("new name", value).on_input(Message::DialogRename),
                 row![
-                    button(text("Rename")).on_press(Message::RenameCommit),
-                    button(text("Cancel")).on_press(Message::CloseDialog),
+                    primary_button("Rename".to_string(), Some(Message::RenameCommit)),
+                    ghost_button("Cancel".to_string(), Message::CloseDialog),
                 ]
                 .spacing(8),
             ]
-            .spacing(10)
-            .padding(24),
+            .spacing(12)
+            .padding(24)
+            .max_width(440),
             Dialog::Clone { value } => column![
-                text("Clone profile").size(18),
+                text("Clone Instance").size(18),
                 text_input("new name", value).on_input(Message::DialogClone),
                 row![
-                    button(text("Clone")).on_press(Message::CloneCommit),
-                    button(text("Cancel")).on_press(Message::CloseDialog),
+                    primary_button("Clone".to_string(), Some(Message::CloneCommit)),
+                    ghost_button("Cancel".to_string(), Message::CloseDialog),
                 ]
                 .spacing(8),
             ]
-            .spacing(10)
-            .padding(24),
+            .spacing(12)
+            .padding(24)
+            .max_width(440),
             Dialog::Delete { name } => column![
-                text(format!("Delete profile {name}?")).size(18),
-                text("All saves, mods and settings in this profile will be removed. This cannot be undone.")
+                text(format!("Delete instance {name}?")).size(18),
+                text("All saves, mods and settings in this instance will be removed. This cannot be undone.")
                     .size(13),
                 row![
-                    button(text("Delete")).on_press(Message::DeleteConfirm),
-                    button(text("Cancel")).on_press(Message::CloseDialog),
+                    danger_button("Delete".to_string(), Message::DeleteConfirm),
+                    ghost_button("Cancel".to_string(), Message::CloseDialog),
                 ]
                 .spacing(8),
             ]
-            .spacing(10)
-            .padding(24),
+            .spacing(12)
+            .padding(24)
+            .max_width(440),
         };
         modal_backdrop(card)
     }
 }
 
 fn modal_backdrop<'a>(card: iced::widget::Column<'a, Message>) -> iced::Element<'a, Message> {
+    let panel = container(card)
+        .width(Length::Shrink)
+        .height(Length::Shrink)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(raised())),
+            border: iced::Border {
+                radius: 12.0.into(),
+                width: 1.0_f32,
+                color: hairline(),
+            },
+            ..Default::default()
+        });
     let backdrop = mouse_area(
-        container(center(card).width(Length::Fill).height(Length::Fill))
+        container(panel)
             .width(Length::Fill)
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(
+                    0.0, 0.0, 0.0, 0.65,
+                ))),
+                ..Default::default()
+            }),
     )
     .on_press(Message::CloseDialog);
     opaque(backdrop)

@@ -1,10 +1,9 @@
-# Tasks: Modern UI rewrite (Iced)
+# Premium Client UI TODO
 
-- [ ] Task 1: Dep swap + minimal Iced window boots (iced 0.14, tokio feature; drop egui/eframe)
-- [ ] Task 2: Core UI parity — sidebar CRUD, launch row, settings, log console
-- [ ] Task 3: Microsoft sign-in modal wiring
-- [ ] Task 4: Modern styling pass (custom dark palette)
-- [ ] Task 5: Docs + version bump + commit/tag/push (v0.4.0-beta.1)
-
-Checkpoint after Task 1: window renders on :0.
-Checkpoint after Task 2: end-to-end offline launch of 1.20.1.
+- [x] 1. Nav + screens skeleton + design system
+- [x] 2. Play screen: hero + phase progress
+- [x] 3. Instances screen: cards + CRUD
+- [x] 4. Mods screen
+- [x] 5. Settings + Account screens
+- [x] 6. Keyboard shortcuts
+- [x] 7. Ship v0.5.0-beta.2

@@ -1,56 +1,52 @@
-# Implementation Plan: Modern UI rewrite (egui → Iced)
+# Premium Client UI — v0.5.0-beta.2
 
-Source spec: user request "make a very good ui … use a proper ui library to make a modern new ui" (2026-12-22)
+## Goal
+Turn the current single-screen launcher into a premium multi-screen Minecraft client UI per the
+user's visual direction: charcoal layers, subtle borders, restrained accents, hover/press states,
+sparing rounded corners, crisp type hierarchy, consistent spacing. Every interactive element real.
 
-## Overview
+## Screens (left nav sidebar)
+1. **Play** — hero artwork card for selected profile/version, PLAY button (primary),
+   phase-based progress indicator (manifest → version files → assets → Java → launching),
+   status line.
+2. **Instances** — profile cards (name, version, auth type, RAM) with select/new/rename/clone/delete.
+3. **Mods** — list `.zip`/`.jar` files in selected profile's `mods/` dir; add via path input;
+   remove file; "Open mods folder". (No loader yet — that stays a later milestone; listing/removing
+   files is real functionality today.)
+4. **Settings** — selected profile: RAM slider, java path, JVM args (persisted immediately).
+5. **Account** — selected profile auth: username, auth type, MS token expiry, sign-out (switch to
+   offline re-auth via create flow), device-code sign-in modal entry point.
 
-Replace the egui/eframe UI layer with Iced 0.14 (pure-Rust, wgpu-rendered, MIT/Apache).
-All backend logic (profiles, auth, Mojang downloads, runtime management, launch pipeline)
-is untouched — only `src/main.rs` (UI) changes plus Cargo.toml deps and docs.
+## Design system (in-code constants)
+- Colors: bg layers (base/raised/overlay), border low-alpha white, text primary/secondary, one accent (violet).
+- Spacing: 4/8/12/16/24 scale. Radii: 8px cards, 6px controls, used sparingly.
+- Buttons: custom style closures with Hovered/Pressed/Disabled states from palette.
+- Typography: screen title 24/600, section 14/600 secondary-caps, body 14, meta 12.
 
-## Architecture Decisions
+## Keyboard
+`iced::keyboard::listen()` subscription: Enter = launch (Play screen), Ctrl+N = new instance,
+Ctrl+1..5 = switch screens, Esc = close dialog/modal.
 
-- **Iced 0.14.0** (latest stable). Feature `tokio` → Iced's executor is tokio-based, so the
-  existing async pipeline (reqwest, tokio::process) runs inside `Task::perform` unchanged.
-- **No new backend code.** `run_launch` moves from main.rs into the new UI file as-is
-  (it takes `&ProfileStore`, profile, version, status/logs handles — all reusable).
-- **Live logs**: keep `Arc<Mutex<Vec<String>>>` log buffer shared with launch task;
-  `iced::time::every(500ms)` subscription refreshes the view (same pattern as egui version).
-- **Dialogs**: modal via `stack!` + `opaque` + `mouse_area` backdrop (official modal example pattern).
-- **Theme**: custom dark palette (Seed-based `Theme::custom`) with one accent color;
-  monospace log console; consistent spacing. No new features — parity with the egui UI.
-- ROADMAP renumber: v0.4.0-beta.1 = Modern UI (this); Fabric/NeoForge → v0.5.0-beta.2;
-  polish (crash parsing, settings persistence) → v0.6.0-beta.3; v1.0.0 unchanged.
+## Progress indicator
+Shared `Arc<Mutex<Progress { phase, phases, detail }>>`; run_launch updates phase at each step
+(5 phases). Play screen shows a segmented progress bar + detail text. No library surgery:
+mojang fns already log counts; phases are deterministic.
 
-## Task List
+## Constraints
+- No new dependencies (file dialogs need rfd — skipped; path input instead).
+- UI logic stays in main.rs (binary crate); library modules untouched except progress hooks in run_launch (binary-local).
+- Responsive: Fill-based layout; sidebar fixed 240. Window-size-driven collapse skipped (needs resize events; noted as nit).
 
-### Phase 1: Foundation
-- [ ] Task 1: Swap deps (drop egui/eframe, add iced 0.14 + tokio feature); minimal Program window boots on :0.
-- Checkpoint: window renders, app quits cleanly.
+## Tasks
+1. Nav + screen skeleton + design system (surfaces, borders, button styles, spacing constants)
+2. Play screen: hero card + progress phases wired through run_launch
+3. Instances screen: profile cards + CRUD dialogs
+4. Mods screen: list/add/remove mods + open folder
+5. Settings + Account screens
+6. Keyboard shortcuts + Esc handling
+7. Ship: fmt/clippy/test, ROADMAP, version 0.5.0-beta.2, commit+tag+push
 
-### Phase 2: Core UI (parity)
-- [ ] Task 2: Sidebar (profile list, CRUD dialogs), launch row (version pick_list + Launch), settings (RAM, java path, JVM args), log console.
-- Checkpoint: create offline profile → launch 1.20.1 end-to-end (download + Java 17 + game start).
-
-### Phase 3: Microsoft auth UI
-- [ ] Task 3: Sign-in modal (device code display, cancel), wire `msauth` through Task::perform.
-- Checkpoint: missing-client-id error path renders; flow compiles.
-
-### Phase 4: Modern styling pass
-- [ ] Task 4: Custom dark palette, typography, spacing, badges, disabled states.
-- Checkpoint: screenshot review.
-
-### Checkpoint: Complete
-- [ ] Task 5: ROADMAP renumber, README update (Iced), Cargo version 0.4.0-beta.1, fmt/clippy/test, commit + tag + push.
-
-## Risks and Mitigations
-
-| Risk | Impact | Mitigation |
-|------|--------|------------|
-| wgpu "Invalid surface" on this X session (seen once with egui run) | UI won't boot | Task 1 boots a minimal window first; retry / fallback tiny-skia renderer if needed |
-| Iced 0.14 API drift vs docs (master vs release) | Compile churn | Compiler-driven iteration; pin 0.14.0 |
-| Modal/dialog ergonomics in retained mode | UX friction | Use official modal example pattern |
-
-## Open Questions
-
-- None — library choice (Iced) is the standard pure-Rust native option; licensing MIT/Apache fits the repo.
+## Risks
+- Iced 0.14 style closures + theme plumbing churn (compile-driven).
+- No per-version artwork (only hero); "large version artwork cards" interpreted as hero + instance cards.
+- Mods without a loader are inert — screen is file management only until v0.6.
