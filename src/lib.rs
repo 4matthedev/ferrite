@@ -1,0 +1,12 @@
+//! Ferrite — a native, isolated Minecraft launcher.
+//!
+//! Library core: profiles, Mojang version management, authentication,
+//! Java runtimes, mod loaders, launch pipeline. The UI lives in `main.rs`.
+
+pub mod auth;
+pub mod error;
+pub mod launch;
+pub mod mojang;
+pub mod profile;
+
+pub use error::{Error, Result};
