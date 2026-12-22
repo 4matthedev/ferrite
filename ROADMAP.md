@@ -18,12 +18,12 @@ The single source of truth for the version is `Cargo.toml`; every milestone is m
 
 ## v0.2.0-alpha.2 — Microsoft authentication
 
-- [ ] OAuth 2.0 device code flow (user enters code at microsoft.com/link)
-- [ ] Full token chain: Xbox Live authenticate → XSTS authorize → Minecraft `login_with_xbox`
-- [ ] Refresh token cached per profile (0600), silent refresh on launch
-- [ ] Minecraft profile/UUID fetch (`api.minecraftservices.com/minecraft/profile`)
-- [ ] Client ID configurable (no hardcoded secrets), clear setup docs
-- [ ] Tag `v0.2.0-alpha.2`
+- [x] OAuth 2.0 device code flow (user enters code at microsoft.com/link)
+- [x] Full token chain: Xbox Live authenticate → XSTS authorize → Minecraft `login_with_xbox`
+- [x] Refresh token cached per profile (0600), silent refresh on launch
+- [x] Minecraft profile/UUID fetch (`api.minecraftservices.com/minecraft/profile`)
+- [x] Client ID configurable (no hardcoded secrets), clear setup docs
+- [x] Tag `v0.2.0-alpha.2`
 
 ## v0.3.0-alpha.3 — Offline mode & Java runtime management
 

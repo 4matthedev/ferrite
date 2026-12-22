@@ -5,12 +5,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use ferrite_client::auth::Auth;
 use ferrite_client::error::{Error, Result};
 use ferrite_client::launch;
 use ferrite_client::mojang::{self, VersionManifest};
+use ferrite_client::msauth::{self, DeviceCodeInfo};
 use ferrite_client::profile::{Profile, ProfileStore};
 
 const LOG_LIMIT: usize = 2000;
+
+/// Pending Microsoft device-code sign-in, shown while the user completes it
+/// in a browser. Shared between the UI (display + cancel) and the task.
+#[derive(Clone)]
+struct SignInState {
+    info: DeviceCodeInfo,
+    profile_name: String,
+    cancel: Arc<AtomicBool>,
+}
 
 fn main() -> eframe::Result {
     let store = match ProfileStore::new() {
@@ -61,6 +72,10 @@ struct FerriteApp {
     create_open: bool,
     create_name: String,
     create_username: String,
+    create_ms: bool,
+    sign_in: Arc<Mutex<Option<SignInState>>>,
+    /// Set by the sign-in task when a profile was created, so the UI can refresh + select it.
+    created: Arc<Mutex<Option<String>>>,
     delete_target: Option<String>,
     rename_open: bool,
     rename_value: String,
@@ -91,6 +106,9 @@ impl FerriteApp {
             create_open: false,
             create_name: String::new(),
             create_username: String::new(),
+            create_ms: false,
+            sign_in: Arc::new(Mutex::new(None)),
+            created: Arc::new(Mutex::new(None)),
             delete_target: None,
             rename_open: false,
             rename_value: String::new(),
@@ -159,13 +177,99 @@ impl FerriteApp {
         let busy = self.busy.clone();
 
         self.rt.spawn(async move {
-            let outcome = run_launch(&store, &profile, &version_id, &status, &logs).await;
+            let outcome = run_launch(&store, profile, &version_id, &status, &logs).await;
             busy.store(false, Ordering::Release);
             if let Err(e) = outcome {
                 push_log(&logs, format!("[ferrite] ERROR: {e}"));
                 set_status(&status, format!("Error: {e}"));
             }
         });
+    }
+
+    /// Start a Microsoft device-code sign-in for the profile being created.
+    /// The task requests the code, publishes it to the UI slot, polls until the
+    /// user finishes (or cancels), then creates the profile.
+    fn start_ms_create(&mut self) {
+        let name = self.create_name.trim().to_string();
+        if name.is_empty() {
+            self.set_status("Give the profile a name first");
+            return;
+        }
+        let client_id = match msauth::load_client_id() {
+            Ok(id) => id,
+            Err(e) => {
+                self.set_status(format!("Error: {e}"));
+                return;
+            }
+        };
+        let version = self.version_choice.clone();
+        let store = self.store.clone();
+        let status = self.status.clone();
+        let logs = self.logs.clone();
+        let slot = self.sign_in.clone();
+        let created = self.created.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        self.create_open = false;
+        self.rt.spawn(async move {
+            let (info, secret) = match msauth::start_device_login(&client_id).await {
+                Ok(v) => v,
+                Err(e) => {
+                    set_status(&status, format!("Error: {e}"));
+                    return;
+                }
+            };
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(SignInState {
+                    info: info.clone(),
+                    profile_name: name.clone(),
+                    cancel: cancel.clone(),
+                });
+            }
+            set_status(&status, "Finish signing in in your browser…");
+
+            let auth = tokio::select! {
+                res = msauth::await_device_login(&client_id, &secret, &info) => res,
+                _ = cancel_watch(&cancel) => {
+                    set_status(&status, "Sign-in cancelled");
+                    if let Ok(mut g) = slot.lock() {
+                        *g = None;
+                    }
+                    return;
+                }
+            };
+            if let Ok(mut g) = slot.lock() {
+                *g = None;
+            }
+            let auth = match auth {
+                Ok(a) => a,
+                Err(e) => {
+                    set_status(&status, format!("Sign-in failed: {e}"));
+                    return;
+                }
+            };
+
+            let username = auth.username().to_string();
+            if let Err(e) = store.create(&name, &version, auth) {
+                set_status(&status, format!("Error: {e}"));
+                return;
+            }
+            push_log(&logs, format!("[ferrite] signed in as {username}"));
+            if let Ok(mut g) = created.lock() {
+                *g = Some(name);
+            }
+            set_status(&status, "Signed in — profile ready");
+        });
+    }
+}
+
+/// Resolves when the user cancels (polls the flag every 500 ms — cheap).
+async fn cancel_watch(cancel: &Arc<AtomicBool>) {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 }
 
@@ -188,11 +292,36 @@ fn push_log(slot: &Mutex<Vec<String>>, msg: String) {
 /// Full pipeline: manifest → version JSON → install → assets → classpath → spawn → stream logs.
 async fn run_launch(
     store: &ProfileStore,
-    profile: &Profile,
+    mut profile: Profile,
     version_id: &str,
     status: &Arc<Mutex<String>>,
     logs: &Arc<Mutex<Vec<String>>>,
 ) -> Result<()> {
+    // Renew an expired Microsoft token before launching, and persist the result.
+    let renew = profile
+        .auth
+        .ms_refresh_token()
+        .map(str::to_string)
+        .filter(|_| msauth::needs_refresh(profile.auth.ms_expires_at()));
+    if let Some(token) = renew {
+        match msauth::load_client_id() {
+            Ok(client_id) => match msauth::refresh(&client_id, &token).await {
+                Ok(auth) => {
+                    profile.auth = auth;
+                    if let Err(e) = store.save(&profile) {
+                        push_log(logs, format!("[ferrite] could not save renewed token: {e}"));
+                    }
+                    push_log(logs, "[ferrite] renewed Microsoft token".to_string());
+                }
+                Err(e) => push_log(
+                    logs,
+                    format!("[ferrite] token refresh failed ({e}); launching with stored token"),
+                ),
+            },
+            Err(e) => push_log(logs, format!("[ferrite] {e}")),
+        }
+    }
+
     set_status(status, "Fetching manifest…");
     let client = mojang::http_client()?;
     let manifest = mojang::fetch_manifest(&client).await?;
@@ -373,10 +502,8 @@ impl eframe::App for FerriteApp {
                         ui.separator();
                         ui.small(format!("v{}", p.minecraft_version));
                         ui.small(match &p.auth {
-                            ferrite_client::auth::Auth::Offline { username, .. } => {
-                                format!("offline: {username}")
-                            }
-                            ferrite_client::auth::Auth::Microsoft { profile, .. } => {
+                            Auth::Offline { username, .. } => format!("offline: {username}"),
+                            Auth::Microsoft { profile, .. } => {
                                 format!("microsoft: {}", profile.username)
                             }
                         });
@@ -497,25 +624,42 @@ impl eframe::App for FerriteApp {
                 .show(ui.ctx(), |ui| {
                     ui.label("Profile name:");
                     ui.text_edit_singleline(&mut self.create_name);
-                    ui.label("Offline username:");
-                    ui.text_edit_singleline(&mut self.create_username);
                     ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() {
-                            match ferrite_client::auth::Auth::offline(self.create_username.trim()) {
-                                Ok(auth) => match self.store.create(
-                                    self.create_name.trim(),
-                                    &self.version_choice,
-                                    auth,
-                                ) {
-                                    Ok(p) => {
-                                        self.refresh_profiles();
-                                        self.selected =
-                                            self.profiles.iter().position(|x| x.name == p.name);
-                                        self.create_open = false;
-                                    }
+                        ui.radio_value(&mut self.create_ms, false, "Offline (LAN)");
+                        ui.radio_value(&mut self.create_ms, true, "Microsoft account");
+                    });
+                    if !self.create_ms {
+                        ui.label("Offline username:");
+                        ui.text_edit_singleline(&mut self.create_username);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(if self.create_ms {
+                                "Sign in & create"
+                            } else {
+                                "Create"
+                            })
+                            .clicked()
+                        {
+                            if self.create_ms {
+                                self.start_ms_create();
+                            } else {
+                                match Auth::offline(self.create_username.trim()) {
+                                    Ok(auth) => match self.store.create(
+                                        self.create_name.trim(),
+                                        &self.version_choice,
+                                        auth,
+                                    ) {
+                                        Ok(p) => {
+                                            self.refresh_profiles();
+                                            self.selected =
+                                                self.profiles.iter().position(|x| x.name == p.name);
+                                            self.create_open = false;
+                                        }
+                                        Err(e) => self.set_status(format!("Error: {e}")),
+                                    },
                                     Err(e) => self.set_status(format!("Error: {e}")),
-                                },
-                                Err(e) => self.set_status(format!("Error: {e}")),
+                                }
                             }
                         }
                         if ui.button("Cancel").clicked() {
@@ -614,6 +758,42 @@ impl eframe::App for FerriteApp {
                 self.delete_target = None;
             } else if cancelled || !open {
                 self.delete_target = None;
+            }
+        }
+
+        // A profile created by the sign-in task: refresh the list and select it.
+        let created_name = self.created.lock().ok().and_then(|mut g| g.take());
+        if let Some(name) = created_name {
+            self.refresh_profiles();
+            self.selected = self.profiles.iter().position(|p| p.name == name);
+        }
+
+        // Microsoft device-code sign-in in progress.
+        if let Some(si) = self.sign_in.lock().ok().and_then(|g| g.clone()) {
+            let mut open = true;
+            let mut cancelled = false;
+            egui::Window::new("Sign in with Microsoft")
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Creating profile \"{}\"…", si.profile_name));
+                    ui.add_space(4.0);
+                    ui.label("1. Open this page:");
+                    ui.hyperlink(si.info.verification_uri.as_str());
+                    ui.label("2. Enter this code:");
+                    ui.monospace(si.info.user_code.as_str());
+                    ui.add_space(6.0);
+                    ui.label("Waiting for you to finish signing in…");
+                    if ui.button("Cancel").clicked() {
+                        cancelled = true;
+                    }
+                });
+            if cancelled || !open {
+                si.cancel.store(true, Ordering::Release);
+                if let Ok(mut g) = self.sign_in.lock() {
+                    *g = None;
+                }
             }
         }
     }

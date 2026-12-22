@@ -7,6 +7,7 @@ pub mod auth;
 pub mod error;
 pub mod launch;
 pub mod mojang;
+pub mod msauth;
 pub mod profile;
 
 pub use error::{Error, Result};

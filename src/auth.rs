@@ -63,6 +63,22 @@ impl Auth {
         }
     }
 
+    /// Cached Microsoft refresh token, if this selection has one.
+    pub fn ms_refresh_token(&self) -> Option<&str> {
+        match self {
+            Auth::Microsoft { refresh_token, .. } => refresh_token.as_deref(),
+            Auth::Offline { .. } => None,
+        }
+    }
+
+    /// Unix seconds when the stored Microsoft access token expires, if known.
+    pub fn ms_expires_at(&self) -> Option<u64> {
+        match self {
+            Auth::Microsoft { expires_at, .. } => *expires_at,
+            Auth::Offline { .. } => None,
+        }
+    }
+
     /// Build an offline auth selection, deriving the UUID the vanilla way.
     pub fn offline(username: &str) -> Result<Self> {
         if !is_valid_username(username) {

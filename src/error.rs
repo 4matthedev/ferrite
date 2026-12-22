@@ -38,6 +38,9 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     Auth(String),
 
+    #[error("Microsoft client id not configured: set FERRITE_MS_CLIENT_ID or create config.toml in the Ferrite app-data dir (see README)")]
+    MissingClientId,
+
     #[error("launch failed: {0}")]
     Launch(String),
 
