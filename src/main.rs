@@ -1,121 +1,160 @@
-//! Ferrite — native egui UI. Dark theme, fast, minimal, no webviews.
+//! Ferrite — native launcher UI built with Iced (Elm-style, wgpu-rendered).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use eframe::egui;
+use iced::widget::{
+    button, center, column, container, image, mouse_area, opaque, pick_list, row, scrollable,
+    slider, stack, text, text_input,
+};
+use iced::{Alignment, ContentFit, Length, Size, Subscription, Task, Theme};
+
 use ferrite_client::auth::Auth;
-use ferrite_client::error::{Error, Result};
+use ferrite_client::error::{Error, Result as FerriteResult};
 use ferrite_client::launch;
-use ferrite_client::mojang::{self, VersionManifest};
+use ferrite_client::mojang;
 use ferrite_client::msauth::{self, DeviceCodeInfo};
 use ferrite_client::profile::{Profile, ProfileStore};
 use ferrite_client::runtime;
 
-const LOG_LIMIT: usize = 2000;
+const LOG_LIMIT: usize = 2_000;
 
-/// Pending Microsoft device-code sign-in, shown while the user completes it
-/// in a browser. Shared between the UI (display + cancel) and the task.
-#[derive(Clone)]
-struct SignInState {
-    info: DeviceCodeInfo,
-    profile_name: String,
-    cancel: Arc<AtomicBool>,
+/// Official Minecraft key art (Mojang artwork), pre-darkened for text overlay.
+const HERO_ART: &[u8] = include_bytes!("../assets/hero.jpg");
+
+fn main() -> iced::Result {
+    iced::application(Ferrite::boot, Ferrite::update, Ferrite::view)
+        .title("Ferrite")
+        .window_size(Size::new(1100.0, 700.0))
+        .centered()
+        .theme(|_: &Ferrite| ferrite_theme())
+        .subscription(|_: &Ferrite| Ferrite::subscription())
+        .run()
 }
 
-fn main() -> eframe::Result {
-    let store = match ProfileStore::new() {
-        Ok(s) => Arc::new(s),
-        Err(e) => {
-            eprintln!("Ferrite: cannot open profile store: {e}");
-            std::process::exit(1);
-        }
-    };
-    let rt = match tokio::runtime::Runtime::new() {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("Ferrite: cannot start async runtime: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Ferrite")
-            .with_inner_size([1024.0, 680.0]),
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        "Ferrite",
-        native_options,
-        Box::new(move |cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            Ok(Box::new(FerriteApp::new(store, rt)))
-        }),
-    )
+/// MISTY-style palette: deep indigo surface, violet accent.
+fn ferrite_theme() -> Theme {
+    let mut palette = Theme::Dark.palette();
+    palette.background = iced::Color::from_rgb(0.075, 0.065, 0.11);
+    palette.text = iced::Color::from_rgb(0.92, 0.91, 0.96);
+    palette.primary = iced::Color::from_rgb(0.545, 0.361, 0.965);
+    palette.success = iced::Color::from_rgb(0.35, 0.78, 0.5);
+    palette.danger = iced::Color::from_rgb(0.9, 0.3, 0.3);
+    Theme::custom("Ferrite", palette)
 }
 
-struct FerriteApp {
+struct Ferrite {
     store: Arc<ProfileStore>,
-    rt: tokio::runtime::Runtime,
     profiles: Vec<Profile>,
     selected: Option<usize>,
     status: Arc<Mutex<String>>,
     logs: Arc<Mutex<Vec<String>>>,
-    busy: Arc<AtomicBool>,
-    manifest: Arc<Mutex<Option<VersionManifest>>>,
-    manifest_requested: bool,
+    busy: bool,
     version_options: Vec<String>,
     version_choice: String,
-    // dialogs
-    create_open: bool,
-    create_name: String,
-    create_username: String,
-    create_ms: bool,
-    sign_in: Arc<Mutex<Option<SignInState>>>,
-    /// Set by the sign-in task when a profile was created, so the UI can refresh + select it.
-    created: Arc<Mutex<Option<String>>>,
-    delete_target: Option<String>,
-    rename_open: bool,
-    rename_value: String,
-    clone_open: bool,
-    clone_value: String,
+    dialog: Option<Dialog>,
+    sign_in: Option<SignIn>,
+    /// Profile name pending Microsoft sign-in completion.
+    ms_name: String,
+    /// Hero art handle, created once (a fresh Handle per frame re-uploads the texture -> flicker).
+    hero_art: image::Handle,
 }
 
-impl FerriteApp {
-    fn new(store: Arc<ProfileStore>, rt: tokio::runtime::Runtime) -> Self {
+enum Dialog {
+    Create {
+        name: String,
+        username: String,
+        microsoft: bool,
+    },
+    Rename {
+        value: String,
+    },
+    Clone {
+        value: String,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+/// Pending Microsoft device-code sign-in shown while the user completes it.
+struct SignIn {
+    info: DeviceCodeInfo,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Outcome of the device-code polling task.
+#[derive(Debug, Clone)]
+enum SignInResult {
+    Cancelled,
+    Authenticated(Auth),
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Tick,
+    Manifest(std::result::Result<Vec<String>, String>),
+    Select(usize),
+    OpenCreate,
+    OpenDelete,
+    Rename,
+    Clone,
+    OpenBrowser,
+    CloseDialog,
+    DialogName(String),
+    DialogRename(String),
+    DialogClone(String),
+    DialogOffline,
+    DialogUsername(String),
+    DialogMicrosoft(bool),
+    CreateProfile,
+    RenameCommit,
+    CloneCommit,
+    DeleteConfirm,
+    VersionChosen(String),
+    Launch,
+    LaunchDone(std::result::Result<(), String>),
+    Ram(u32),
+    JavaPath(String),
+    ExtraArgs(String),
+    SignInStarted(std::result::Result<(DeviceCodeInfo, String), String>),
+    SignInCancel,
+    SignInDone(SignInResult),
+}
+
+impl Ferrite {
+    fn boot() -> (Self, Task<Message>) {
+        let store = match ProfileStore::new() {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                eprintln!("Ferrite: cannot open profile store: {e}");
+                std::process::exit(1);
+            }
+        };
         let profiles = store.list().unwrap_or_default();
         let selected = profiles.first().map(|_| 0);
         let version_choice = profiles
             .first()
             .map(|p| p.minecraft_version.clone())
             .unwrap_or_else(|| "1.20.1".to_string());
-        Self {
+        let app = Self {
             store,
-            rt,
             profiles,
             selected,
             status: Arc::new(Mutex::new("Ready".into())),
             logs: Arc::new(Mutex::new(Vec::new())),
-            busy: Arc::new(AtomicBool::new(false)),
-            manifest: Arc::new(Mutex::new(None)),
-            manifest_requested: false,
+            busy: false,
             version_options: Vec::new(),
             version_choice,
-            create_open: false,
-            create_name: String::new(),
-            create_username: String::new(),
-            create_ms: false,
-            sign_in: Arc::new(Mutex::new(None)),
-            created: Arc::new(Mutex::new(None)),
-            delete_target: None,
-            rename_open: false,
-            rename_value: String::new(),
-            clone_open: false,
-            clone_value: String::new(),
-        }
+            dialog: None,
+            sign_in: None,
+            ms_name: String::new(),
+            hero_art: image::Handle::from_bytes(HERO_ART),
+        };
+        (app, Task::perform(fetch_manifest(), Message::Manifest))
     }
 
     fn refresh_profiles(&mut self) {
@@ -135,152 +174,368 @@ impl FerriteApp {
         self.selected.and_then(|i| self.profiles.get(i))
     }
 
-    /// Fetch the Mojang manifest once, in the background.
-    fn request_manifest(&mut self) {
-        if self.manifest_requested {
-            return;
-        }
-        self.manifest_requested = true;
-        let manifest = self.manifest.clone();
-        self.rt.spawn(async move {
-            match mojang::http_client() {
-                Ok(client) => match mojang::fetch_manifest(&client).await {
-                    Ok(m) => {
-                        if let Ok(mut slot) = manifest.lock() {
-                            *slot = Some(m);
-                        }
+    fn subscription() -> Subscription<Message> {
+        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick)
+    }
+}
+impl Ferrite {
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => Task::none(),
+
+            Message::Manifest(Ok(ids)) => {
+                if self.version_choice.is_empty() || !ids.contains(&self.version_choice) {
+                    if let Some(first) = ids.first() {
+                        self.version_choice = first.clone();
                     }
-                    Err(e) => eprintln!("Ferrite: manifest fetch failed: {e}"),
-                },
-                Err(e) => eprintln!("Ferrite: http client failed: {e}"),
-            }
-        });
-    }
-
-    /// Install (if needed) and launch the selected profile in the background.
-    fn launch_selected(&mut self) {
-        if self.busy.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(profile) = self.selected_profile().cloned() else {
-            return;
-        };
-        let version_id = self.version_choice.trim().to_string();
-        if version_id.is_empty() {
-            self.set_status("Pick a Minecraft version first");
-            return;
-        }
-        self.busy.store(true, Ordering::Release);
-
-        let store = self.store.clone();
-        let status = self.status.clone();
-        let logs = self.logs.clone();
-        let busy = self.busy.clone();
-
-        self.rt.spawn(async move {
-            let outcome = run_launch(&store, profile, &version_id, &status, &logs).await;
-            busy.store(false, Ordering::Release);
-            if let Err(e) = outcome {
-                push_log(&logs, format!("[ferrite] ERROR: {e}"));
-                set_status(&status, format!("Error: {e}"));
-            }
-        });
-    }
-
-    /// Start a Microsoft device-code sign-in for the profile being created.
-    /// The task requests the code, publishes it to the UI slot, polls until the
-    /// user finishes (or cancels), then creates the profile.
-    fn start_ms_create(&mut self) {
-        let name = self.create_name.trim().to_string();
-        if name.is_empty() {
-            self.set_status("Give the profile a name first");
-            return;
-        }
-        let client_id = match msauth::load_client_id() {
-            Ok(id) => id,
-            Err(e) => {
-                self.set_status(format!("Error: {e}"));
-                return;
-            }
-        };
-        let version = self.version_choice.clone();
-        let store = self.store.clone();
-        let status = self.status.clone();
-        let logs = self.logs.clone();
-        let slot = self.sign_in.clone();
-        let created = self.created.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-
-        self.create_open = false;
-        self.rt.spawn(async move {
-            let (info, secret) = match msauth::start_device_login(&client_id).await {
-                Ok(v) => v,
-                Err(e) => {
-                    set_status(&status, format!("Error: {e}"));
-                    return;
                 }
-            };
-            if let Ok(mut g) = slot.lock() {
-                *g = Some(SignInState {
+                self.version_options = ids;
+                Task::none()
+            }
+            Message::Manifest(Err(e)) => {
+                self.set_status(format!("Error: {e}"));
+                Task::none()
+            }
+
+            Message::Select(i) => {
+                self.selected = Some(i);
+                if let Some(p) = self.profiles.get(i) {
+                    self.version_choice = p.minecraft_version.clone();
+                }
+                self.dialog = None;
+                Task::none()
+            }
+
+            Message::OpenCreate => {
+                self.dialog = Some(Dialog::Create {
+                    name: String::new(),
+                    username: String::new(),
+                    microsoft: false,
+                });
+                Task::none()
+            }
+            Message::CloseDialog => {
+                self.dialog = None;
+                Task::none()
+            }
+
+            Message::Rename => {
+                if let Some(name) = self.selected_profile().map(|p| p.name.clone()) {
+                    self.dialog = Some(Dialog::Rename { value: name });
+                }
+                Task::none()
+            }
+            Message::Clone => {
+                if let Some(name) = self.selected_profile().map(|p| p.name.clone()) {
+                    self.dialog = Some(Dialog::Clone {
+                        value: format!("{name}-copy"),
+                    });
+                }
+                Task::none()
+            }
+            Message::OpenBrowser => {
+                if let Some(si) = &self.sign_in {
+                    open_uri(&si.info.verification_uri);
+                }
+                Task::none()
+            }
+
+            Message::DialogName(v) => {
+                if let Some(Dialog::Create { name, .. }) = &mut self.dialog {
+                    *name = v;
+                }
+                Task::none()
+            }
+            Message::DialogRename(v) => {
+                if let Some(Dialog::Rename { value }) = &mut self.dialog {
+                    *value = v;
+                }
+                Task::none()
+            }
+            Message::DialogClone(v) => {
+                if let Some(Dialog::Clone { value }) = &mut self.dialog {
+                    *value = v;
+                }
+                Task::none()
+            }
+            Message::DialogOffline => {
+                if let Some(Dialog::Create { microsoft, .. }) = &mut self.dialog {
+                    *microsoft = false;
+                }
+                Task::none()
+            }
+            Message::OpenDelete => {
+                if let Some(name) = self.selected_profile().map(|p| p.name.clone()) {
+                    self.dialog = Some(Dialog::Delete { name });
+                }
+                Task::none()
+            }
+            Message::DialogUsername(v) => {
+                if let Some(Dialog::Create { username, .. }) = &mut self.dialog {
+                    *username = v;
+                }
+                Task::none()
+            }
+            Message::DialogMicrosoft(ms) => {
+                if let Some(Dialog::Create { microsoft, .. }) = &mut self.dialog {
+                    *microsoft = ms;
+                }
+                Task::none()
+            }
+
+            Message::CreateProfile => {
+                let (name, username, microsoft) = match self.dialog.take() {
+                    Some(Dialog::Create {
+                        name,
+                        username,
+                        microsoft,
+                    }) => (name, username, microsoft),
+                    _ => return Task::none(),
+                };
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    self.set_status("Give the profile a name first");
+                    return Task::none();
+                }
+                if !microsoft {
+                    return match Auth::offline(username.trim()) {
+                        Ok(auth) => match self.store.create(&name, &self.version_choice, auth) {
+                            Ok(p) => {
+                                self.refresh_profiles();
+                                self.selected = self.profiles.iter().position(|x| x.name == p.name);
+                                Task::none()
+                            }
+                            Err(e) => {
+                                self.set_status(format!("Error: {e}"));
+                                Task::none()
+                            }
+                        },
+                        Err(e) => {
+                            self.set_status(format!("Error: {e}"));
+                            Task::none()
+                        }
+                    };
+                }
+                match msauth::load_client_id() {
+                    Ok(client_id) => {
+                        self.ms_name = name;
+                        Task::perform(
+                            async move {
+                                msauth::start_device_login(&client_id)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            Message::SignInStarted,
+                        )
+                    }
+                    Err(e) => {
+                        self.set_status(format!("Error: {e}"));
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::RenameCommit => {
+                let value = match &self.dialog {
+                    Some(Dialog::Rename { value }) => value.trim().to_string(),
+                    _ => return Task::none(),
+                };
+                let Some(old) = self.selected_profile().map(|p| p.name.clone()) else {
+                    return Task::none();
+                };
+                match self.store.rename(&old, &value) {
+                    Ok(p) => {
+                        self.dialog = None;
+                        self.refresh_profiles();
+                        self.selected = self.profiles.iter().position(|x| x.name == p.name);
+                    }
+                    Err(e) => self.set_status(format!("Error: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::CloneCommit => {
+                let value = match &self.dialog {
+                    Some(Dialog::Clone { value }) => value.trim().to_string(),
+                    _ => return Task::none(),
+                };
+                let Some(src) = self.selected_profile().map(|p| p.name.clone()) else {
+                    return Task::none();
+                };
+                match self.store.clone_profile(&src, &value) {
+                    Ok(p) => {
+                        self.dialog = None;
+                        self.refresh_profiles();
+                        self.selected = self.profiles.iter().position(|x| x.name == p.name);
+                    }
+                    Err(e) => self.set_status(format!("Error: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::DeleteConfirm => {
+                let name = match self.dialog.take() {
+                    Some(Dialog::Delete { name }) => name,
+                    _ => return Task::none(),
+                };
+                match self.store.delete(&name) {
+                    Ok(()) => {
+                        self.refresh_profiles();
+                        self.selected = None;
+                    }
+                    Err(e) => self.set_status(format!("Error: {e}")),
+                }
+                Task::none()
+            }
+
+            Message::VersionChosen(v) => {
+                self.version_choice = v;
+                Task::none()
+            }
+
+            Message::Launch => {
+                if self.busy {
+                    return Task::none();
+                }
+                let Some(profile) = self.selected_profile().cloned() else {
+                    return Task::none();
+                };
+                let version_id = self.version_choice.trim().to_string();
+                if version_id.is_empty() {
+                    self.set_status("Pick a Minecraft version first");
+                    return Task::none();
+                }
+                self.busy = true;
+                let store = self.store.clone();
+                let status = self.status.clone();
+                let logs = self.logs.clone();
+                Task::perform(
+                    async move {
+                        run_launch(&store, profile, &version_id, &status, &logs)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::LaunchDone,
+                )
+            }
+            Message::LaunchDone(res) => {
+                self.busy = false;
+                if let Err(e) = res {
+                    push_log(&self.logs, format!("[ferrite] ERROR: {e}"));
+                    self.set_status(format!("Error: {e}"));
+                }
+                Task::none()
+            }
+
+            Message::Ram(mb) => {
+                if let Some(i) = self.selected {
+                    self.profiles[i].jvm.memory_mb = mb.max(512);
+                    if let Err(e) = self.store.save(&self.profiles[i]) {
+                        self.set_status(format!("Error: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::JavaPath(path) => {
+                if let Some(i) = self.selected {
+                    self.profiles[i].jvm.java_path = if path.trim().is_empty() {
+                        None
+                    } else {
+                        Some(path.trim().to_string())
+                    };
+                    if let Err(e) = self.store.save(&self.profiles[i]) {
+                        self.set_status(format!("Error: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ExtraArgs(args) => {
+                if let Some(i) = self.selected {
+                    self.profiles[i].jvm.extra_args =
+                        args.split_whitespace().map(|s| s.to_string()).collect();
+                    if let Err(e) = self.store.save(&self.profiles[i]) {
+                        self.set_status(format!("Error: {e}"));
+                    }
+                }
+                Task::none()
+            }
+
+            Message::SignInStarted(Ok((info, secret))) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.sign_in = Some(SignIn {
                     info: info.clone(),
-                    profile_name: name.clone(),
                     cancel: cancel.clone(),
                 });
-            }
-            set_status(&status, "Finish signing in in your browser…");
-
-            let auth = tokio::select! {
-                res = msauth::await_device_login(&client_id, &secret, &info) => res,
-                _ = cancel_watch(&cancel) => {
-                    set_status(&status, "Sign-in cancelled");
-                    if let Ok(mut g) = slot.lock() {
-                        *g = None;
+                self.set_status("Finish signing in in your browser…");
+                match msauth::load_client_id() {
+                    Ok(client_id) => Task::perform(
+                        async move {
+                            tokio::select! {
+                                res = msauth::await_device_login(&client_id, &secret, &info) => {
+                                    match res {
+                                        Ok(auth) => SignInResult::Authenticated(auth),
+                                        Err(e) => SignInResult::Failed(e.to_string()),
+                                    }
+                                }
+                                _ = cancel_watch(&cancel) => SignInResult::Cancelled,
+                            }
+                        },
+                        Message::SignInDone,
+                    ),
+                    Err(e) => {
+                        self.set_status(format!("Error: {e}"));
+                        Task::none()
                     }
-                    return;
                 }
-            };
-            if let Ok(mut g) = slot.lock() {
-                *g = None;
             }
-            let auth = match auth {
-                Ok(a) => a,
-                Err(e) => {
-                    set_status(&status, format!("Sign-in failed: {e}"));
-                    return;
+            Message::SignInStarted(Err(e)) => {
+                self.set_status(format!("Error: {e}"));
+                Task::none()
+            }
+
+            Message::SignInCancel => {
+                if let Some(si) = &self.sign_in {
+                    si.cancel.store(true, Ordering::Release);
                 }
-            };
-
-            let username = auth.username().to_string();
-            if let Err(e) = store.create(&name, &version, auth) {
-                set_status(&status, format!("Error: {e}"));
-                return;
+                Task::none()
             }
-            push_log(&logs, format!("[ferrite] signed in as {username}"));
-            if let Ok(mut g) = created.lock() {
-                *g = Some(name);
-            }
-            set_status(&status, "Signed in — profile ready");
-        });
-    }
-}
 
-/// Resolves when the user cancels (polls the flag every 500 ms — cheap).
-async fn cancel_watch(cancel: &Arc<AtomicBool>) {
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return;
+            Message::SignInDone(SignInResult::Cancelled) => {
+                self.sign_in = None;
+                self.set_status("Sign-in cancelled");
+                Task::none()
+            }
+            Message::SignInDone(SignInResult::Failed(e)) => {
+                self.sign_in = None;
+                self.set_status(format!("Sign-in failed: {e}"));
+                Task::none()
+            }
+            Message::SignInDone(SignInResult::Authenticated(auth)) => {
+                self.sign_in = None;
+                let name = self.ms_name.clone();
+                let username = auth.username().to_string();
+                match self.store.create(&name, &self.version_choice, auth) {
+                    Ok(p) => {
+                        self.refresh_profiles();
+                        self.selected = self.profiles.iter().position(|x| x.name == p.name);
+                        push_log(&self.logs, format!("[ferrite] signed in as {username}"));
+                        self.set_status("Signed in — profile ready");
+                    }
+                    Err(e) => self.set_status(format!("Error: {e}")),
+                }
+                Task::none()
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 }
 
-fn set_status(slot: &Mutex<String>, msg: impl Into<String>) {
+fn set_status(slot: &Arc<Mutex<String>>, msg: impl Into<String>) {
     if let Ok(mut s) = slot.lock() {
         *s = msg.into();
     }
 }
 
-fn push_log(slot: &Mutex<Vec<String>>, msg: String) {
+fn push_log(slot: &Arc<Mutex<Vec<String>>>, msg: String) {
     if let Ok(mut logs) = slot.lock() {
         logs.push(msg);
         if logs.len() > LOG_LIMIT {
@@ -290,14 +545,51 @@ fn push_log(slot: &Mutex<Vec<String>>, msg: String) {
     }
 }
 
-/// Full pipeline: manifest → version JSON → install → assets → classpath → spawn → stream logs.
+async fn fetch_manifest() -> std::result::Result<Vec<String>, String> {
+    let client = mojang::http_client().map_err(|e| e.to_string())?;
+    let manifest = mojang::fetch_manifest(&client)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(manifest
+        .versions
+        .iter()
+        .filter(|v| v.kind == "release" || v.kind == "snapshot")
+        .map(|v| v.id.clone())
+        .collect())
+}
+
+/// Resolves when the user cancels (polls the flag every 500 ms — cheap).
+async fn cancel_watch(cancel: &Arc<AtomicBool>) {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Open a URL in the system browser (best effort).
+fn open_uri(uri: &str) {
+    let mut cmd = std::process::Command::new(match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "cmd",
+        _ => "xdg-open",
+    });
+    if std::env::consts::OS == "windows" {
+        cmd.arg("/C").arg("start").arg("").arg(uri);
+    } else {
+        cmd.arg(uri);
+    }
+    let _ = cmd.spawn();
+}
+
 async fn run_launch(
     store: &ProfileStore,
     mut profile: Profile,
     version_id: &str,
     status: &Arc<Mutex<String>>,
     logs: &Arc<Mutex<Vec<String>>>,
-) -> Result<()> {
+) -> FerriteResult<()> {
     // Renew an expired Microsoft token before launching, and persist the result.
     let renew = profile
         .auth
@@ -435,7 +727,7 @@ async fn stream_pipe(
     }
 }
 
-fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> FerriteResult<()> {
     if !dir.is_dir() {
         return Ok(());
     }
@@ -451,358 +743,249 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-impl eframe::App for FerriteApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.request_manifest();
+impl Ferrite {
+    fn view(&self) -> iced::Element<'_, Message> {
+        let sidebar = container(scrollable(self.sidebar()).height(Length::Fill))
+            .width(260)
+            .padding(12);
+        let main = container(self.main_panel()).width(Length::Fill).padding(16);
+        let body = row![sidebar, vertical_rule(), main].spacing(0);
 
-        // fill version picker once (preferring releases, then snapshots)
-        if self.version_options.is_empty() {
-            if let Ok(slot) = self.manifest.lock() {
-                if let Some(m) = &*slot {
-                    let mut ids: Vec<String> = m
-                        .versions
-                        .iter()
-                        .filter(|v| v.kind == "release" || v.kind == "snapshot")
-                        .map(|v| v.id.clone())
-                        .collect();
-                    ids.sort_by(|a, b| b.cmp(a)); // newest first
-                    self.version_options = ids;
-                }
-            }
+        let mut layers: Vec<iced::Element<'_, Message>> =
+            vec![opaque(container(body).width(Length::Fill).height(Length::Fill))];
+        if let Some(si) = &self.sign_in {
+            layers.push(self.sign_in_modal(si));
+        } else if let Some(dialog) = &self.dialog {
+            layers.push(self.dialog_modal(dialog));
         }
-
-        egui::Panel::left("sidebar")
-            .resizable(true)
-            .default_size(220.0)
-            .show(ui, |ui| {
-                ui.heading("Ferrite");
-                ui.add_space(8.0);
-                if ui.button("+ Create profile").clicked() {
-                    self.create_open = true;
-                }
-                ui.separator();
-
-                let mut delete_req = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let profiles = self.profiles.clone();
-                    for (i, p) in profiles.iter().enumerate() {
-                        let resp = ui.selectable_value(&mut self.selected, Some(i), &p.name);
-                        if resp.clicked() {
-                            self.version_choice = p.minecraft_version.clone();
-                        }
-                        if resp.secondary_clicked() {
-                            self.clone_open = true;
-                            self.clone_value = format!("{}-copy", p.name);
-                        }
-                    }
-                });
-
-                if let Some(i) = self.selected {
-                    if let Some(p) = self.profiles.get(i) {
-                        ui.separator();
-                        if ui.button("Rename…").clicked() {
-                            self.rename_open = true;
-                            self.rename_value = p.name.clone();
-                        }
-                        if ui.button("Delete…").clicked() {
-                            delete_req = Some(p.name.clone());
-                        }
-                        ui.separator();
-                        ui.small(format!("v{}", p.minecraft_version));
-                        ui.small(match &p.auth {
-                            Auth::Offline { username, .. } => format!("offline: {username}"),
-                            Auth::Microsoft { profile, .. } => {
-                                format!("microsoft: {}", profile.username)
-                            }
-                        });
-                    }
-                }
-                if let Some(name) = delete_req {
-                    self.delete_target = Some(name);
-                }
-            });
-
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            if self.selected.is_none() {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Create or select a profile to get started.");
-                });
-                return;
-            }
-            let Some(profile) = self.selected_profile().cloned() else {
-                return;
-            };
-
-            ui.heading(format!("Profile: {}", profile.name));
-            ui.add_space(6.0);
-
-            // launch row
-            ui.horizontal(|ui| {
-                ui.label("Version:");
-                egui::ComboBox::from_id_salt("version_pick")
-                    .selected_text(&self.version_choice)
-                    .show_ui(ui, |ui| {
-                        for v in &self.version_options {
-                            ui.selectable_value(&mut self.version_choice, v.clone(), v);
-                        }
-                    });
-                let busy = self.busy.load(Ordering::Acquire);
-                ui.add_enabled_ui(!busy, |ui| {
-                    if ui
-                        .button(if busy { "Working…" } else { "▶ Launch" })
-                        .clicked()
-                    {
-                        self.launch_selected();
-                    }
-                });
-            });
-
-            ui.separator();
-            ui.strong("Settings");
-            let mut dirty = false;
-            let mut updated = profile.clone();
-
-            // RAM slider
-            let mut mb = updated.jvm.memory_mb as i32;
-            if ui
-                .add(egui::Slider::new(&mut mb, 512..=16_384).suffix(" MB"))
-                .changed()
-            {
-                updated.jvm.memory_mb = mb.max(512) as u32;
-                dirty = true;
-            }
-
-            // java path
-            let mut java = updated.jvm.java_path.clone().unwrap_or_default();
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut java)
-                        .hint_text("java (blank = auto-managed per version)"),
-                )
-                .changed()
-            {
-                updated.jvm.java_path = if java.trim().is_empty() {
-                    None
-                } else {
-                    Some(java.trim().to_string())
-                };
-                dirty = true;
-            }
-
-            // extra JVM args (space separated)
-            let mut extra = updated.jvm.extra_args.join(" ");
-            if ui
-                .add(egui::TextEdit::singleline(&mut extra).hint_text("extra JVM args"))
-                .changed()
-            {
-                updated.jvm.extra_args = extra.split_whitespace().map(|s| s.to_string()).collect();
-                dirty = true;
-            }
-
-            if dirty {
-                if let Err(e) = self.store.save(&updated) {
-                    self.set_status(format!("Error: {e}"));
-                }
-                self.refresh_profiles();
-            }
-
-            ui.separator();
-            ui.strong("Log");
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    if let Ok(logs) = self.logs.lock() {
-                        for line in logs.iter() {
-                            ui.monospace(line);
-                        }
-                    }
-                });
-
-            let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
-            ui.separator();
-            ui.label(egui::RichText::new(status).weak());
-        });
-
-        // ---- dialogs ----
-        if self.create_open {
-            let mut open = self.create_open;
-            egui::Window::new("Create profile")
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ui.ctx(), |ui| {
-                    ui.label("Profile name:");
-                    ui.text_edit_singleline(&mut self.create_name);
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.create_ms, false, "Offline (LAN)");
-                        ui.radio_value(&mut self.create_ms, true, "Microsoft account");
-                    });
-                    if !self.create_ms {
-                        ui.label("Offline username:");
-                        ui.text_edit_singleline(&mut self.create_username);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(if self.create_ms {
-                                "Sign in & create"
-                            } else {
-                                "Create"
-                            })
-                            .clicked()
-                        {
-                            if self.create_ms {
-                                self.start_ms_create();
-                            } else {
-                                match Auth::offline(self.create_username.trim()) {
-                                    Ok(auth) => match self.store.create(
-                                        self.create_name.trim(),
-                                        &self.version_choice,
-                                        auth,
-                                    ) {
-                                        Ok(p) => {
-                                            self.refresh_profiles();
-                                            self.selected =
-                                                self.profiles.iter().position(|x| x.name == p.name);
-                                            self.create_open = false;
-                                        }
-                                        Err(e) => self.set_status(format!("Error: {e}")),
-                                    },
-                                    Err(e) => self.set_status(format!("Error: {e}")),
-                                }
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.create_open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.create_open = false;
-            }
-        }
-
-        if self.rename_open {
-            let mut open = self.rename_open;
-            egui::Window::new("Rename profile")
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    ui.text_edit_singleline(&mut self.rename_value);
-                    ui.horizontal(|ui| {
-                        if ui.button("Rename").clicked() {
-                            if let Some(i) = self.selected {
-                                let old = self.profiles[i].name.clone();
-                                match self.store.rename(&old, self.rename_value.trim()) {
-                                    Ok(_) => {
-                                        self.refresh_profiles();
-                                        self.rename_open = false;
-                                    }
-                                    Err(e) => self.set_status(format!("Error: {e}")),
-                                }
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.rename_open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.rename_open = false;
-            }
-        }
-
-        if self.clone_open {
-            let mut open = self.clone_open;
-            egui::Window::new("Clone profile")
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    ui.text_edit_singleline(&mut self.clone_value);
-                    ui.horizontal(|ui| {
-                        if ui.button("Clone").clicked() {
-                            if let Some(i) = self.selected {
-                                let src = self.profiles[i].name.clone();
-                                match self.store.clone_profile(&src, self.clone_value.trim()) {
-                                    Ok(_) => {
-                                        self.refresh_profiles();
-                                        self.clone_open = false;
-                                    }
-                                    Err(e) => self.set_status(format!("Error: {e}")),
-                                }
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.clone_open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.clone_open = false;
-            }
-        }
-
-        if let Some(name) = self.delete_target.clone() {
-            let mut open = true;
-            let mut confirmed = false;
-            let mut cancelled = false;
-            egui::Window::new(format!("Delete \"{name}\"?"))
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    ui.label("This permanently deletes the profile and all its data.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
-                            confirmed = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancelled = true;
-                        }
-                    });
-                });
-            if confirmed {
-                match self.store.delete(&name) {
-                    Ok(_) => {
-                        self.refresh_profiles();
-                        self.selected = None;
-                    }
-                    Err(e) => self.set_status(format!("Error: {e}")),
-                }
-                self.delete_target = None;
-            } else if cancelled || !open {
-                self.delete_target = None;
-            }
-        }
-
-        // A profile created by the sign-in task: refresh the list and select it.
-        let created_name = self.created.lock().ok().and_then(|mut g| g.take());
-        if let Some(name) = created_name {
-            self.refresh_profiles();
-            self.selected = self.profiles.iter().position(|p| p.name == name);
-        }
-
-        // Microsoft device-code sign-in in progress.
-        if let Some(si) = self.sign_in.lock().ok().and_then(|g| g.clone()) {
-            let mut open = true;
-            let mut cancelled = false;
-            egui::Window::new("Sign in with Microsoft")
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label(format!("Creating profile \"{}\"…", si.profile_name));
-                    ui.add_space(4.0);
-                    ui.label("1. Open this page:");
-                    ui.hyperlink(si.info.verification_uri.as_str());
-                    ui.label("2. Enter this code:");
-                    ui.monospace(si.info.user_code.as_str());
-                    ui.add_space(6.0);
-                    ui.label("Waiting for you to finish signing in…");
-                    if ui.button("Cancel").clicked() {
-                        cancelled = true;
-                    }
-                });
-            if cancelled || !open {
-                si.cancel.store(true, Ordering::Release);
-                if let Ok(mut g) = self.sign_in.lock() {
-                    *g = None;
-                }
-            }
-        }
+        stack(layers).into()
     }
+
+    fn sidebar(&self) -> iced::Element<'_, Message> {
+        let mut col = column![
+            text("Ferrite").size(24),
+            text("profiles").size(12),
+            rule_horizontal(),
+        ]
+        .spacing(8);
+
+        if self.profiles.is_empty() {
+            col = col.push(text("No profiles yet").size(13));
+        } else {
+            let mut list = column![].spacing(4);
+            for (i, p) in self.profiles.iter().enumerate() {
+                let btn = button(text(format!("{}  ·  {}", p.name, p.minecraft_version)).size(14))
+                    .on_press(Message::Select(i))
+                    .padding([8, 12])
+                    .width(Length::Fill);
+                list = list.push(btn);
+            }
+            col = col.push(list);
+        }
+
+        let mut row1 = row![].spacing(6);
+        row1 = row1.push(button(text("+ New").size(13)).on_press(Message::OpenCreate));
+        if self.selected.is_some() {
+            row1 = row1.push(button(text("Rename").size(13)).on_press(Message::Rename));
+            col = col.push(rule_horizontal()).push(row1).push(
+                row![
+                    button(text("Clone").size(13)).on_press(Message::Clone),
+                    button(text("Delete").size(13)).on_press(Message::OpenDelete),
+                ]
+                .spacing(6),
+            );
+        } else {
+            col = col.push(rule_horizontal()).push(row1);
+        }
+        col.into()
+    }
+
+    fn main_panel(&self) -> iced::Element<'_, Message> {
+        let mut col = column![].spacing(12).width(Length::Fill);
+
+        // Hero: Minecraft key art with overlay title + version picker + PLAY.
+        let version_picker = pick_list(
+            self.version_options.clone(),
+            Some(self.version_choice.clone()),
+            Message::VersionChosen,
+        );
+        let play = if self.busy {
+            button(text("Launching…").size(16))
+                .padding([10, 32])
+                .style(button::primary)
+        } else if self.selected.is_some() {
+            button(text("PLAY").size(16))
+                .on_press(Message::Launch)
+                .padding([10, 32])
+                .style(button::primary)
+        } else {
+            button(text("PLAY").size(16))
+                .padding([10, 32])
+                .style(button::primary)
+        };
+        let hero_overlay = container(
+            column![
+                iced::widget::space::vertical(),
+                text("MINECRAFT").size(13),
+                text(self.version_choice.clone()).size(34),
+                row![version_picker, play]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+            ]
+            .spacing(10)
+            .padding(24),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let hero = stack![
+            image(self.hero_art.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover),
+            hero_overlay,
+        ]
+        .width(Length::Fill);
+        col = col.push(container(hero).width(Length::Fill).height(300));
+
+        if let Some(p) = self.selected_profile() {
+            col = col.push(self.settings_section(p));
+        }
+
+        let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        col = col.push(text(status).size(13)).push(rule_horizontal());
+
+        let logs: Vec<String> = self.logs.lock().map(|l| l.clone()).unwrap_or_default();
+        let mut log_col = column![].spacing(2);
+        for line in &logs {
+            log_col = log_col.push(text(line.clone()).size(12));
+        }
+        col = col.push(scrollable(log_col).height(Length::Fill));
+
+        col.into()
+    }
+
+    fn settings_section(&self, p: &Profile) -> iced::Element<'_, Message> {
+        let ram_label = format!("RAM: {} MB", p.jvm.memory_mb);
+        let ram = slider(512u32..=16_384, p.jvm.memory_mb, Message::Ram)
+            .step(512u32)
+            .width(Length::Fill);
+        let java = text_input(
+            "java (blank = auto-managed per version)",
+            p.jvm.java_path.as_deref().unwrap_or(""),
+        )
+        .on_input(Message::JavaPath);
+        let extra = text_input(
+            "extra JVM args (space separated)",
+            &p.jvm.extra_args.join(" "),
+        )
+        .on_input(Message::ExtraArgs);
+
+        column![
+            text("Settings").size(16),
+            row![text(ram_label).size(13), ram].spacing(8),
+            java,
+            extra,
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    fn sign_in_modal(&self, si: &SignIn) -> iced::Element<'_, Message> {
+        let card = column![
+            text("Sign in with Microsoft").size(18),
+            text(format!("Go to {}", si.info.verification_uri)).size(13),
+            text(format!("and enter code: {}", si.info.user_code)).size(20),
+            row![
+                button(text("Open browser")).on_press(Message::OpenBrowser),
+                button(text("Cancel")).on_press(Message::SignInCancel),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .padding(24);
+
+        modal_backdrop(card)
+    }
+
+    fn dialog_modal(&self, dialog: &Dialog) -> iced::Element<'_, Message> {
+        let card = match dialog {
+            Dialog::Create { name, username, microsoft } => column![
+                text("New profile").size(18),
+                text_input("profile name", name).on_input(Message::DialogName),
+                text_input("username", username).on_input(Message::DialogUsername),
+                row![
+                    button(text(if *microsoft { "○" } else { "●" }).size(16))
+                        .on_press(Message::DialogOffline),
+                    button(text(if *microsoft { "●" } else { "○" }).size(16))
+                        .on_press(Message::DialogMicrosoft(true)),
+                ]
+                .spacing(4),
+                row![
+                    text("Offline").size(13),
+                    text("Microsoft").size(13),
+                ]
+                .spacing(30),
+                row![
+                    button(text("Create")).on_press(Message::CreateProfile),
+                    button(text("Cancel")).on_press(Message::CloseDialog),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .padding(24),
+            Dialog::Rename { value } => column![
+                text("Rename profile").size(18),
+                text_input("new name", value).on_input(Message::DialogRename),
+                row![
+                    button(text("Rename")).on_press(Message::RenameCommit),
+                    button(text("Cancel")).on_press(Message::CloseDialog),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .padding(24),
+            Dialog::Clone { value } => column![
+                text("Clone profile").size(18),
+                text_input("new name", value).on_input(Message::DialogClone),
+                row![
+                    button(text("Clone")).on_press(Message::CloneCommit),
+                    button(text("Cancel")).on_press(Message::CloseDialog),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .padding(24),
+            Dialog::Delete { name } => column![
+                text(format!("Delete profile {name}?")).size(18),
+                text("All saves, mods and settings in this profile will be removed. This cannot be undone.")
+                    .size(13),
+                row![
+                    button(text("Delete")).on_press(Message::DeleteConfirm),
+                    button(text("Cancel")).on_press(Message::CloseDialog),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .padding(24),
+        };
+        modal_backdrop(card)
+    }
+}
+
+fn modal_backdrop<'a>(card: iced::widget::Column<'a, Message>) -> iced::Element<'a, Message> {
+    let backdrop = mouse_area(
+        container(center(card).width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(Message::CloseDialog);
+    opaque(backdrop)
+}
+
+fn rule_horizontal() -> iced::Element<'static, Message> {
+    iced::widget::rule::horizontal(1.0).into()
+}
+
+fn vertical_rule() -> iced::Element<'static, Message> {
+    iced::widget::rule::vertical(1.0).into()
 }

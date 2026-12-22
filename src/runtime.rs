@@ -250,7 +250,9 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        let bin = ensure_runtime(&dir, 17).await.expect("runtime download failed");
+        let bin = ensure_runtime(&dir, 17)
+            .await
+            .expect("runtime download failed");
         assert!(bin.is_file());
 
         let out = std::process::Command::new(&bin)
@@ -262,7 +264,9 @@ mod tests {
         assert!(text.contains("17"), "unexpected java -version: {text}");
 
         // second call must hit the cache (no re-download)
-        let bin2 = ensure_runtime(&dir, 17).await.expect("cached runtime failed");
+        let bin2 = ensure_runtime(&dir, 17)
+            .await
+            .expect("cached runtime failed");
         assert_eq!(bin, bin2);
 
         let _ = std::fs::remove_dir_all(&dir);

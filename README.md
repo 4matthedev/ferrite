@@ -20,7 +20,7 @@ never touches your real `.minecraft` folder.
 - **Java runtime auto-management** — picks the right Java major version per
   Minecraft version (8 / 17 / 21) and downloads it from Adoptium into the profile.
 - **Mod loaders** — Fabric and NeoForge support, plus a mod manager for `.zip` mods.
-- **Native UI** — egui/eframe, dark theme, no webviews. Single binary.
+- **Native UI** — Iced (wgpu-rendered), MISTY-inspired dark indigo theme with Minecraft key art hero, no webviews. Single binary.
 
 ## Build
 

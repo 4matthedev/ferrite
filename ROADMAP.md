@@ -33,21 +33,30 @@ The single source of truth for the version is `Cargo.toml`; every milestone is m
 - [x] Adoptium API downloads cached in each profile's `runtime/` dir
 - [x] Tag `v0.3.0-alpha.3`
 
-## v0.4.0-beta.1 — Mod loaders & mod manager
+## v0.4.0-beta.1 — Modern UI (Iced)
+
+- [x] UI rewritten on Iced 0.14 (Elm-style, wgpu-rendered) replacing egui/eframe
+- [x] MISTY-inspired dark indigo/violet theme with official Minecraft key art hero banner
+- [x] Profile sidebar (select/new/rename/clone/delete with confirmation)
+- [x] Version picker (releases + snapshots from the Mojang manifest)
+- [x] Per-profile settings: RAM slider, Java path, extra JVM args (persisted)
+- [x] Live log console (stdout/stderr capture, 2s buffer)
+- [x] Microsoft device-code sign-in modal wired through the full auth chain
+- [x] `cargo clippy` clean, `cargo fmt`, 30 tests passing
+- [x] Tag `v0.4.0-beta.1`
+
+## v0.5.0-beta.2 — Mod loaders & mod manager
 
 - [ ] Fabric loader support via `meta.fabricmc.net`
 - [ ] NeoForge loader support via `maven.neoforged.net`
 - [ ] Mod manager: install from `.zip`, list, enable/disable
-- [ ] Tag `v0.4.0-beta.1`
-
-## v0.5.0-beta.2 — UI polish & crash reporting
-
-- [ ] Version manager + mod loader selectors in main panel
-- [ ] Per-profile settings: Java version, RAM slider, JVM args (persisted)
-- [ ] In-app log console with stdout/stderr capture
-- [ ] Crash report parsing and display
-- [ ] Dark theme, minimal fast UI (no webviews)
 - [ ] Tag `v0.5.0-beta.2`
+
+## v0.6.0-beta.3 — Polish & crash reporting
+
+- [ ] Crash report parsing and display
+- [ ] UI refinement pass (spacing, hover states, icons)
+- [ ] Tag `v0.6.0-beta.3`
 
 ## v1.0.0-release — Hardened release
 

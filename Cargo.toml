@@ -1,12 +1,12 @@
 [package]
 name = "ferrite-client"
-version = "0.3.0-alpha.3"
+version = "0.4.0-beta.1"
 edition = "2021"
 description = "Ferrite — a blazing-fast, fully isolated Minecraft launcher"
 license = "MIT"
 repository = "https://github.com/4matthedev/ferrite"
 readme = "README.md"
-keywords = ["minecraft", "launcher", "egui"]
+keywords = ["minecraft", "launcher", "iced"]
 categories = ["games"]
 
 [[bin]]
@@ -14,8 +14,8 @@ name = "ferrite"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.38"
-egui = "0.38"
+iced = { version = "0.14", features = ["tokio", "image"] }
+iced_renderer = { version = "0.14", features = ["image"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "sync", "time"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls", "form"] }
 serde = { version = "1", features = ["derive"] }
