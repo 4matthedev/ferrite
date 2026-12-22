@@ -38,9 +38,9 @@ fn main() -> iced::Result {
 /// #E2E8F0 foreground, #EF4444 destructive.
 fn ferrite_theme() -> Theme {
     let mut palette = Theme::Dark.palette();
-    palette.background = iced::Color::from_rgb(0.059, 0.059, 0.137);
-    palette.text = iced::Color::from_rgb(0.886, 0.910, 0.941);
-    palette.primary = iced::Color::from_rgb(0.486, 0.227, 0.929);
+    palette.background = iced::Color::from_rgb(0.039, 0.039, 0.039);
+    palette.text = iced::Color::from_rgb(0.980, 0.980, 0.980);
+    palette.primary = iced::Color::from_rgb(0.976, 0.451, 0.086);
     palette.success = iced::Color::from_rgb(0.133, 0.773, 0.369);
     palette.danger = iced::Color::from_rgb(0.937, 0.271, 0.271);
     Theme::custom("Ferrite", palette)
@@ -976,31 +976,31 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> FerriteResult<()> {
 // ---------------------------------------------------------------------------
 
 fn raised() -> iced::Color {
-    iced::Color::from_rgb(0.118, 0.110, 0.208)
+    iced::Color::from_rgb(0.078, 0.078, 0.078)
 }
 fn hairline() -> iced::Color {
-    iced::Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+    iced::Color::from_rgb(0.149, 0.149, 0.149)
 }
 fn accent() -> iced::Color {
-    iced::Color::from_rgb(0.486, 0.227, 0.929)
+    iced::Color::from_rgb(0.976, 0.451, 0.086)
 }
 fn accent_hover() -> iced::Color {
-    iced::Color::from_rgb(0.545, 0.361, 0.965)
+    iced::Color::from_rgb(0.984, 0.573, 0.235)
 }
 fn accent_pressed() -> iced::Color {
-    iced::Color::from_rgb(0.427, 0.157, 0.851)
+    iced::Color::from_rgb(0.918, 0.345, 0.047)
 }
 fn primary_text() -> iced::Color {
-    iced::Color::from_rgb(0.886, 0.910, 0.941)
+    iced::Color::from_rgb(0.980, 0.980, 0.980)
 }
 fn secondary_text() -> iced::Color {
-    iced::Color::from_rgb(0.580, 0.639, 0.722)
+    iced::Color::from_rgb(0.639, 0.639, 0.639)
 }
 fn danger() -> iced::Color {
     iced::Color::from_rgb(0.937, 0.271, 0.271)
 }
 fn muted() -> iced::Color {
-    iced::Color::from_rgb(0.153, 0.153, 0.231)
+    iced::Color::from_rgb(0.110, 0.110, 0.110)
 }
 
 fn primary_button(label: String, msg: Option<Message>) -> iced::Element<'static, Message> {
@@ -1010,16 +1010,16 @@ fn primary_button(label: String, msg: Option<Message>) -> iced::Element<'static,
             background: Some(iced::Background::Color(match status {
                 button::Status::Hovered => accent_hover(),
                 button::Status::Pressed => accent_pressed(),
-                button::Status::Disabled => iced::Color::from_rgb(0.3, 0.28, 0.4),
+                button::Status::Disabled => iced::Color::from_rgb(0.110, 0.110, 0.110),
                 button::Status::Active => accent(),
             })),
             text_color: if matches!(status, button::Status::Disabled) {
                 secondary_text()
             } else {
-                iced::Color::WHITE
+                iced::Color::from_rgb(0.039, 0.039, 0.039)
             },
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 10.0.into(),
                 width: 0.0_f32,
                 color: iced::Color::TRANSPARENT,
             },
@@ -1038,12 +1038,12 @@ fn ghost_button(label: String, msg: Message) -> iced::Element<'static, Message> 
         .style(|_theme: &Theme, status| button::Style {
             background: Some(iced::Background::Color(match status {
                 button::Status::Hovered => muted(),
-                button::Status::Pressed => iced::Color::from_rgb(0.12, 0.12, 0.19),
+                button::Status::Pressed => iced::Color::from_rgb(0.063, 0.063, 0.063),
                 _ => iced::Color::TRANSPARENT,
             })),
             text_color: primary_text(),
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 10.0.into(),
                 width: 1.0_f32,
                 color: hairline(),
             },
@@ -1064,7 +1064,7 @@ fn danger_button(label: String, msg: Message) -> iced::Element<'static, Message>
             })),
             text_color: danger(),
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: 10.0.into(),
                 width: 1.0_f32,
                 color: iced::Color::from_rgba(0.9, 0.32, 0.32, 0.35),
             },
@@ -1084,13 +1084,9 @@ fn card<'a>(
         .style(move |_theme: &Theme| container::Style {
             background: Some(iced::Background::Color(raised())),
             border: iced::Border {
-                radius: 10.0.into(),
+                radius: 12.0.into(),
                 width: 1.0_f32,
-                color: if highlight {
-                    iced::Color::from_rgba(0.486, 0.227, 0.929, 0.6)
-                } else {
-                    hairline()
-                },
+                color: if highlight { accent() } else { hairline() },
             },
             ..Default::default()
         })
@@ -1137,8 +1133,8 @@ impl Ferrite {
             .on_press(Message::Nav(screen))
             .style(move |_theme: &Theme, status| button::Style {
                 background: Some(iced::Background::Color(match status {
-                    button::Status::Hovered => iced::Color::from_rgba(1.0, 1.0, 1.0, 0.07),
-                    button::Status::Pressed => iced::Color::from_rgba(1.0, 1.0, 1.0, 0.11),
+                    button::Status::Hovered => muted(),
+                    button::Status::Pressed => iced::Color::from_rgb(0.078, 0.078, 0.078),
                     _ => {
                         if active {
                             accent()
@@ -1148,12 +1144,12 @@ impl Ferrite {
                     }
                 })),
                 text_color: if active {
-                    iced::Color::WHITE
+                    iced::Color::from_rgb(0.039, 0.039, 0.039)
                 } else {
                     secondary_text()
                 },
                 border: iced::Border {
-                    radius: 6.0.into(),
+                    radius: 8.0.into(),
                     width: 0.0_f32,
                     color: iced::Color::TRANSPARENT,
                 },
@@ -1270,6 +1266,13 @@ impl Ferrite {
         // Log console.
         let logs: Vec<String> = self.logs.lock().map(|l| l.clone()).unwrap_or_default();
         let mut log_col = column![].spacing(2);
+        if logs.is_empty() {
+            log_col = log_col.push(
+                text("No output yet — launch an instance to see logs.")
+                    .size(13)
+                    .color(secondary_text()),
+            );
+        }
         for line in &logs {
             log_col = log_col.push(text(line.clone()).size(12));
         }

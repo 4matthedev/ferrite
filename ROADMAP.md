@@ -59,6 +59,15 @@ The single source of truth for the version is `Cargo.toml`; every milestone is m
 - [x] `cargo clippy` clean, `cargo fmt`, 30 tests passing; zero-flicker verified
 - [x] Tag `v0.5.0-beta.2`
 
+## v0.5.1 — Black & Orange Identity
+
+- [x] Palette rebuild on near-black (#0A0A0A) with single orange accent (#F97316), Swiss-minimalist discipline: solid hairline borders, no shadows, one accent only
+- [x] On-primary contrast fixed: black text on orange (7.5:1) for buttons and nav pill
+- [x] Solid orange nav pill with black text; neutral hover/pressed surfaces; 12px card radii, 10px button radii
+- [x] Log console empty state ("No output yet")
+- [x] All five screens + dialogs re-verified on-screen; clippy clean, fmt, 30 tests
+- [x] Tag `v0.5.1`
+
 ## v0.6.0-beta.3 — Mod loaders & mod manager
 
 - [ ] Fabric loader support via `meta.fabricmc.net`
